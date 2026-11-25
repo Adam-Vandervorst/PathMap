@@ -327,8 +327,88 @@ impl<'trie, V: Clone + Send + Sync + Unpin + 'trie, A: Allocator + 'trie> Zipper
 }
 
 impl<'trie, V: Clone + Send + Sync + Unpin + 'trie, A: Allocator + 'trie> ZipperValuesAt<V> for ProductZipper<'_, 'trie, V, A> {
+    /// The same as `descend_to(path)` then [`val`](ZipperValues::val), also across factor joints.
+    //The core's own `get_val_at` can't be used: it re-acquires the focus node through the node below it
+    // on the stack, and a secondary factor's root is pushed onto the stack without being that node's
+    // child.  So this walks the nodes from the focus, without moving or copying the core, and enters the
+    // next factor's root wherever the walk stops at a leaf, as `descend_to_existing` does
     fn val_at<K: AsRef<[u8]>>(&self, path: K) -> Option<&V> {
-        unsafe{ self.z.get_val_at(path) }
+        let path = path.as_ref();
+        if path.is_empty() {
+            return self.val()
+        }
+        let (focus_node, node_key, _) = self.z.borrow_raw_parts();
+        if node_key.len() > MAX_NODE_KEY_BYTES {
+            return None
+        }
+        //The focus node is walked with `node_key ++ path`.  A node's keys are at most `MAX_NODE_KEY_BYTES`
+        // long, so that many bytes of `path` resolve everything inside the focus node
+        let mut buf = [0u8; 2 * MAX_NODE_KEY_BYTES];
+        let mut key: &[u8] = if node_key.is_empty() {
+            path
+        } else {
+            let take = path.len().min(MAX_NODE_KEY_BYTES);
+            buf[..node_key.len()].copy_from_slice(node_key);
+            buf[node_key.len()..node_key.len() + take].copy_from_slice(&path[..take]);
+            &buf[..node_key.len() + take]
+        };
+        let mut node = focus_node;
+        //`key` is walked from `node`'s root, and `key[lead..]` is a prefix of `path[pos..]`
+        let mut lead = node_key.len();
+        let mut pos = 0;
+        //Where in `path` the walk entered the current factor
+        let mut factor_start = 0;
+        let mut next_factor = self.factor_paths.len();
+        loop {
+            match node.node_get_child(key) {
+                Some((consumed, child)) if consumed >= lead => {
+                    let child_pos = pos + consumed - lead;
+                    if child_pos == path.len() {
+                        //A value at a child's root is held by the parent
+                        return node.node_get_val(&key[..consumed])
+                    }
+                    node = child.as_tagged();
+                    key = &path[child_pos..];
+                    lead = 0;
+                    pos = child_pos;
+                    continue
+                },
+                Some(_) => return None,
+                None => {}
+            }
+            //A value at the end of `path` inside this factor is the answer.  Without one, the walk
+            // may still cross into the next factor at a leaf partway along `key`
+            if pos + key.len() - lead == path.len() {
+                if let Some(val) = node.node_get_val(key) {
+                    return Some(val)
+                }
+            }
+            //`node` holds the end of the longest prefix of `path` that exists
+            let overlap = node.node_key_overlap(key);
+            if overlap < lead {
+                //Same early-out as the core's `descend_to_existing`: nothing exists below a
+                // non-existent focus
+                return None
+            }
+            let end = pos + overlap - lead;
+            if end == path.len() {
+                return None
+            }
+            //Cross into the next factor only from a leaf reached by at least one step in this factor.
+            // At `overlap == 0` the walk ends at `node`'s root, which it entered as a child
+            if end == factor_start || next_factor >= self.secondaries.len() || node_count_branches_recursive(node, &key[..overlap]) != 0 {
+                return None
+            }
+            //If there is a secondary root value, the earlier factor's value takes precedence, as in
+            // `enroll_next_factor`
+            let (secondary_root, _partial_path, _secondary_root_val) = self.secondaries[next_factor].borrow_raw_parts();
+            next_factor += 1;
+            node = secondary_root;
+            key = &path[end..];
+            lead = 0;
+            pos = end;
+            factor_start = end;
+        }
     }
 }
 
@@ -1938,6 +2018,80 @@ mod tests {
             }
             // --- END OF MACRO GENERATED MOD ---
         };
+    }
+
+    /// `ProductZipper::val_at(p)` is `descend_to(p); val()`, at and across factor joints.  It used to
+    /// panic with the focus on a joint or inside the first node of a secondary factor
+    #[test]
+    fn product_zipper_val_at_matches_descend() {
+        fn all_paths(max_len: usize) -> Vec<Vec<u8>> {
+            let mut out = vec![vec![]];
+            let mut i = 0;
+            while i < out.len() {
+                if out[i].len() < max_len {
+                    for b in [b'a', b'b', b'c', b'd', b'x'] {
+                        let mut p = out[i].clone();
+                        p.push(b);
+                        out.push(p);
+                    }
+                }
+                i += 1;
+            }
+            out
+        }
+        let primary = PathMap::from_iter([(b"a".as_slice(), 1u64), (b"bx".as_slice(), 2), (b"b".as_slice(), 3)]);
+        let secondary = PathMap::from_iter([(b"bcd".as_slice(), 4u64), (b"bce".as_slice(), 5), (b"x".as_slice(), 6)]);
+        let mut dangling = PathMap::<u64>::new();
+        dangling.create_path(b"c");
+        dangling.set_val_at(b"d", 7);
+        let third = PathMap::from_iter([(b"a".as_slice(), 8u64), (b"cd".as_slice(), 9)]);
+        let factor_sets: [&[&PathMap<u64>]; 3] = [&[&secondary], &[&secondary, &third], &[&dangling, &secondary]];
+        //Miri is too slow for the full sweep
+        let (focus_len, suffix_len) = if cfg!(miri) { (2, 2) } else { (3, 4) };
+        let focuses = all_paths(focus_len);
+        let suffixes = all_paths(suffix_len);
+        for factors in factor_sets {
+            let new_pz = || ProductZipper::new(primary.read_zipper(), factors.iter().map(|m| m.read_zipper()));
+            for focus in focuses.iter() {
+                let mut pz = new_pz();
+                pz.descend_to(focus);
+                for suffix in suffixes.iter() {
+                    let mut expected = new_pz();
+                    expected.descend_to(focus);
+                    expected.descend_to(suffix);
+                    assert_eq!(pz.val_at(suffix), expected.val(), "focus {focus:?} path {suffix:?}");
+                }
+            }
+        }
+        //The original report: primary {a}, secondary {bcd, bce}, `val_at([])` at `a` and at `ab`
+        let primary = PathMap::from_iter([(b"a".as_slice(), 1u64)]);
+        let secondary = PathMap::from_iter([(b"bcd".as_slice(), 2u64), (b"bce".as_slice(), 3)]);
+        let mut pz = ProductZipper::new(primary.read_zipper(), [secondary.read_zipper()]);
+        pz.descend_to(b"a");
+        assert_eq!(pz.val_at(b""), Some(&1));
+        assert_eq!(pz.val_at(b"bcd"), Some(&2));
+        pz.descend_to(b"b");
+        assert_eq!(pz.val_at(b""), None);
+        assert_eq!(pz.val_at(b"ce"), Some(&3));
+
+        //Keys longer than a node's keys, with the focus partway into a node, across joints
+        let long = |n: usize, last: u8| { let mut p = vec![b'a'; n]; p.push(last); p };
+        let primary = PathMap::from_iter([(long(60, b'b'), 1u64), (long(60, b'c'), 2)]);
+        let secondary = PathMap::from_iter([(long(70, b'd'), 3u64), (b"x".to_vec(), 4)]);
+        let new_pz = || ProductZipper::new(primary.read_zipper(), [secondary.read_zipper()]);
+        for focus_len in [0, 1, 10, 47, 48, 49, 59, 60, 61, 62, 100, 131] {
+            let mut pz = new_pz();
+            let mut focus = long(60, b'b');
+            focus.extend(long(70, b'd'));
+            focus.truncate(focus_len);
+            pz.descend_to(&focus);
+            for target in [long(60, b'b'), long(60, b'c'), [long(60, b'b'), long(70, b'd')].concat(), [long(60, b'c'), b"x".to_vec()].concat(), [long(60, b'b'), b"xx".to_vec()].concat()] {
+                let Some(suffix) = target.strip_prefix(&focus[..]) else { continue };
+                let mut expected = new_pz();
+                expected.descend_to(&target);
+                assert_eq!(pz.val_at(suffix), expected.val(), "focus len {focus_len} target {target:?}");
+            }
+        }
     }
 
     macro_rules! noop { ($x:ident) => {}; (*$x:ident) => {}; }
