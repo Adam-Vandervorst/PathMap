@@ -67,9 +67,10 @@ class InputFormatTests(unittest.TestCase):
                 elif op == 56:
                     pos += 1  # prune flag
                 else:
-                    self.assertIn(op, (29, *range(61, 75)))
+                    self.assertIn(op, (29, *range(61, 76)))
             self.assertEqual(pos, len(blob))
             self.assertLessEqual(len(ops), 256)
+            self.assertEqual(ops.count(75), 3)
             for op in range(61, 75):
                 self.assertEqual(ops.count(op), 2)
         self.assertNotEqual(source.get(7), ConvexInputs(8, 128).get(7))

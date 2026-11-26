@@ -153,6 +153,18 @@ every unsupported theorem and its reason. CI regenerates both files and rejects
 stale output. Derived completion and LCP product use the proved combinations of
 branches, divergence, retain and union; they have no separate Rust kernel.
 
+The unit cases also run four structural laws in `algebraic/structural_laws.rs`.
+They enumerate lower covers from pairwise longest common prefixes on small closed
+spaces, graft different suffix tries of equal rank, sum fork arities, and check
+the Kraft bound on prefix codes. Failures have individual `unit:law:path_set/…`
+signatures and use the same replay and shrinker as generated laws.
+
+The stateful `lean/differential.py --convex` sweep observes the original space,
+its hull, and its branch iterates. Selector 75 reports branch rank, tip count,
+fork excess, number of generating marks, and Kraft weight compared with one.
+The Lean oracle computes the scaled weight in `Nat`. Rust counts available
+prefix slots by depth.
+
 The theorems are about `PrunedMap Unit` — a set of paths — so they are checked
 for `unit` only. Under `u64` or `bits` several are false for reasons that have
 nothing to do with the crate (subtraction removes a path only when the values

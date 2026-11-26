@@ -1,4 +1,6 @@
 import PrunedModel.Convex.Map
+import PrunedModel.Convex.BranchRank
+import PrunedModel.Convex.Kraft
 import PathMapModel.Map
 
 /-! The mixed fuzzer can contain dangling paths. Convex and path-set operations observe its
@@ -33,6 +35,16 @@ def divergence {V W : Type} (a : Zip V) (b : Zip W) (out : Zip V) (v : V) : Zip 
   out.graftMap (marks ((pruned a.makeMap).divergence (pruned b.makeMap)) v)
 def branches {V : Type} (a out : Zip V) (v : V) : Zip V :=
   out.graftMap (marks (pruned a.makeMap).branches v)
+
+open PrunedModel.Convex in
+def pathGeometry {V : Type} (z : Zip V) : String :=
+  let a := ofMap (pruned z.makeMap)
+  let forks := PrunedModel.Convex.branches a
+  let excess := (forks.keys.map fun p => arity a p - 1).sum
+  let n := height a
+  let order := match compare (kraft n a) (256 ^ n) with
+    | .lt => "<" | .eq => "=" | .gt => ">"
+  s!"{branchRank a},{count (PrunedModel.Convex.hull a)},{excess},{count (diff a forks)},{order}"
 
 end Zip
 end PathMapModel

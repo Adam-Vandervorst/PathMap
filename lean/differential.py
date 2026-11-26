@@ -527,7 +527,12 @@ class ConvexInputs(InputSource):
             ([(), (0,)], []),
             ([(0,), (0, 1), (0, 2)], [(0,), (0, 3)]),
         ]
-        if idx % 8 < len(shapes):
+        if idx % 16 == 14:
+            # Two different rank-one suffix tries on the prefix code {0, 1}.
+            # The graft has rank two, with a unary marked stem on the right.
+            left = [(0, 0), (0, 1), (1,), (1, 2, 0), (1, 2, 1), (1, 2, 2)]
+            right = [(0,), (1, 2)]
+        elif idx % 8 < len(shapes):
             left, right = shapes[idx % 8]
         else:
             pool = list(dict.fromkeys(tuple(rng.randrange(3) for _ in range(rng.randrange(4)))
@@ -569,9 +574,13 @@ class ConvexInputs(InputSource):
             path((rng.choice(left)[0] if left else []) + [3])
             blob.extend([29, 18, 0])
             path(focus0)
+            if op == 61:
+                blob.append(75)  # original valued space, before pruning
             blob.append(op)
             # Compose the operation with itself, checking stable results.
             blob.append(op)
+            if op == 66 or op == 69:
+                blob.append(75)  # geometry of tips and branch points
         return bytes(blob)
 
 

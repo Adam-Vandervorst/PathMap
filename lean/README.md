@@ -202,6 +202,9 @@ seven operations except one in `subtract_into`.
 | `PrunedModel/Refine.lean` | each write op as `z.withTrie (z.trie.replaceAt z.focus M)` |
 | `PrunedModel/Zippy.lean` | each egg operator as a zipper program over `Space = PrunedMap Unit`, every `formal.egg` rule proved, `Fix` as a least post-fixpoint, the raw ops = egg ops under #104 (§10), the tour as `#guard`s |
 | [`PrunedModel/Convex/CompletionGaps.lean`](PrunedModel/Convex/CompletionGaps.lean) | exact completion laws for retain, raffinate, convex meet, and convex subtraction |
+| [ClosedCovers.lean](PrunedModel/Convex/ClosedCovers.lean) | lower covers and the closed interval above the branch points |
+| [BranchRank.lean](PrunedModel/Convex/BranchRank.lean) | branch rank of equal-rank grafts on a prefix code |
+| [Kraft.lean](PrunedModel/Convex/Kraft.lean) | byte-alphabet Kraft inequality and the exact tip count from fork arities |
 | `PrunedModel/Fuzz.lean`, `PrunedMain.lean` | the pruned fuzzer's wire format, op table and trace producer; the `pruned-oracle` binary |
 | `ZippyLaws.lean` | exports Zippy.lean's equational theorems as `differential/src/algebraic/zippy_laws.rs`: `lake build PrunedModel && lake env lean --run ZippyLaws.lean > ../differential/src/algebraic/zippy_laws.rs` |
 
