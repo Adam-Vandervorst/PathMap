@@ -3,7 +3,7 @@
 //   cd lean && lake env lean --run PathSetLaws.lean > ../differential/src/algebraic/path_set_laws.rs
 //
 // Every entry is a theorem of PrunedModel.Convex, checked sorry-free when generated.
-// 255 exported, 334 not exported (listed at the end).
+// 256 exported, 345 not exported (listed at the end).
 
 use super::laws::zippy::*;
 
@@ -1901,6 +1901,16 @@ pub fn laws() -> Vec<ZippyLaw> {
         },
         // PrunedModel/Convex/PathSetStructure.lean:32
         ZippyLaw {
+            name: "path_set/unwrap_branches",
+            spaces: 1,
+            paths: 1,
+            bytes: 0,
+            pre: vec![],
+            lhs: unwrap(branches(s(0)), pv(0)),
+            rhs: branches(unwrap(s(0), pv(0))),
+        },
+        // PrunedModel/Convex/PathSetStructure.lean:36
+        ZippyLaw {
             name: "path_set/divergence_wrap",
             spaces: 2,
             paths: 1,
@@ -1909,7 +1919,7 @@ pub fn laws() -> Vec<ZippyLaw> {
             lhs: divergence(wrap(pv(0), s(0)), wrap(pv(0), s(1))),
             rhs: wrap(pv(0), divergence(s(0), s(1))),
         },
-        // PrunedModel/Convex/PathSetStructure.lean:68
+        // PrunedModel/Convex/PathSetStructure.lean:72
         ZippyLaw {
             name: "path_set/divergence_root_heads",
             spaces: 2,
@@ -2584,9 +2594,15 @@ pub fn laws() -> Vec<ZippyLaw> {
 //   PrunedModel/Convex/Boolean.lean:116 path_set/ConvexFormula.tips_subset: binder v : Nat → PrunedModel.PathSpace
 //   PrunedModel/Convex/Boolean.lean:119 path_set/ConvexFormula.interpret_correct: binder v : Nat → PrunedModel.PathSpace
 //   PrunedModel/Convex/Boolean.lean:149 path_set/ConvexFormula.transfer: binder e : PrunedModel.Convex.ConvexFormula
-//   PrunedModel/Convex/BranchRank.lean:24 path_set/branchIter_nonempty_iff_le_rank: binder n : Nat
-//   PrunedModel/Convex/BranchRank.lean:93 path_set/branchRank_graft: binder B : PathMapModel.Path → PrunedModel.PathSpace
-//   PrunedModel/Convex/BranchRank.lean:133 path_set/branchRank_product: conclusion is not an equation of spaces (equation of Nat)
+//   PrunedModel/Convex/BranchRank.lean:23 path_set/branchIter_empty: binder n : Nat
+//   PrunedModel/Convex/BranchRank.lean:28 path_set/branchRank_empty: conclusion is not an equation of spaces (equation of Nat)
+//   PrunedModel/Convex/BranchRank.lean:32 path_set/branchIter_nonempty_iff_le_rank: binder n : Nat
+//   PrunedModel/Convex/BranchRank.lean:42 path_set/branchRank_le_height: conclusion is not an equation of spaces (LE.le)
+//   PrunedModel/Convex/BranchRank.lean:50 path_set/pow_branchRank_le_tip_count: conclusion is not an equation of spaces (LE.le)
+//   PrunedModel/Convex/BranchRank.lean:54 path_set/unwrap_branchIter: binder n : Nat
+//   PrunedModel/Convex/BranchRank.lean:68 path_set/branchRank_succ_le_iff: binder n : Nat
+//   PrunedModel/Convex/BranchRank.lean:135 path_set/branchRank_graft: binder B : PathMapModel.Path → PrunedModel.PathSpace
+//   PrunedModel/Convex/BranchRank.lean:174 path_set/branchRank_product: conclusion is not an equation of spaces (equation of Nat)
 //   PrunedModel/Convex/Checks.lean:11 path_set/convex_counterexample_meet_monotone: conclusion is not an equation of spaces (And)
 //   PrunedModel/Convex/Checks.lean:14 path_set/convex_counterexample_subtract_monotone: conclusion is not an equation of spaces (And)
 //   PrunedModel/Convex/Checks.lean:17 path_set/convex_counterexample_absorption: conclusion is not an equation of spaces (equation of Bool)
@@ -2640,7 +2656,8 @@ pub fn laws() -> Vec<ZippyLaw> {
 //   PrunedModel/Convex/ClosedChecks.lean:65 path_set/lcpLE_not_inclusion: conclusion is not an equation of spaces (And)
 //   PrunedModel/Convex/ClosedChecks.lean:68 path_set/lcpLE_not_coverage: conclusion is not an equation of spaces (And)
 //   PrunedModel/Convex/ClosedChecks.lean:71 path_set/closure_does_not_add_intermediate_prefixes: conclusion is not an equation of spaces (And)
-//   PrunedModel/Convex/ClosedCovers.lean:65 path_set/closed_meet_distributive: conclusion is not an equation of spaces (And)
+//   PrunedModel/Convex/ClosedCovers.lean:25 path_set/closed_cover_iff: conclusion is not an equation of spaces (Iff)
+//   PrunedModel/Convex/ClosedCovers.lean:57 path_set/closed_meet_distributive: conclusion is not an equation of spaces (And)
 //   PrunedModel/Convex/ClosedGeometry.lean:6 path_set/completion_covered: conclusion is not an equation of spaces (Exists)
 //   PrunedModel/Convex/ClosedGeometry.lean:22 path_set/closed_basis_prefix: conclusion is not an equation of spaces (equation of Bool)
 //   PrunedModel/Convex/ClosedGeometry.lean:36 path_set/basis_closed: path term mentions PrunedModel.Convex.commonPrefix
@@ -2668,15 +2685,15 @@ pub fn laws() -> Vec<ZippyLaw> {
 //   PrunedModel/Convex/Geometry.lean:31 path_set/convexMeet_prefixClosed: hypothesis mentions PrunedModel.Convex.IsPrefixClosed
 //   PrunedModel/Convex/Geometry.lean:35 path_set/convexSubtract_prefixClosed: hypothesis mentions PrunedModel.Convex.IsPrefixClosed
 //   PrunedModel/Convex/Geometry.lean:111 path_set/hull_surviving_diff: conclusion is not an equation of spaces (Membership.mem)
-//   PrunedModel/Convex/Kraft.lean:261 path_set/kraft_antichain: binder n : Nat
-//   PrunedModel/Convex/Kraft.lean:279 path_set/kraft_hull: conclusion is not an equation of spaces (LE.le)
-//   PrunedModel/Convex/Kraft.lean:284 path_set/kraft_basis: conclusion is not an equation of spaces (LE.le)
-//   PrunedModel/Convex/Kraft.lean:294 path_set/kraft_scale: binder n : Nat
-//   PrunedModel/Convex/Kraft.lean:309 path_set/kraft_tight: conclusion is not an equation of spaces (equation of Nat)
-//   PrunedModel/Convex/Kraft.lean:311 path_set/kraft_needs_antichain: conclusion is not an equation of spaces (¬)
-//   PrunedModel/Convex/Kraft.lean:482 path_set/tip_count: conclusion is not an equation of spaces (equation of Nat)
-//   PrunedModel/Convex/Kraft.lean:487 path_set/arity_branch: conclusion is not an equation of spaces (LE.le)
-//   PrunedModel/Convex/Kraft.lean:502 path_set/branch_count_hull: conclusion is not an equation of spaces (LE.le)
+//   PrunedModel/Convex/Kraft.lean:83 path_set/kraft_antichain: binder n : Nat
+//   PrunedModel/Convex/Kraft.lean:119 path_set/kraft_hull: conclusion is not an equation of spaces (LE.le)
+//   PrunedModel/Convex/Kraft.lean:124 path_set/kraft_basis: conclusion is not an equation of spaces (LE.le)
+//   PrunedModel/Convex/Kraft.lean:134 path_set/kraft_scale: binder n : Nat
+//   PrunedModel/Convex/Kraft.lean:149 path_set/kraft_tight: conclusion is not an equation of spaces (equation of Nat)
+//   PrunedModel/Convex/Kraft.lean:151 path_set/kraft_needs_antichain: conclusion is not an equation of spaces (¬)
+//   PrunedModel/Convex/Kraft.lean:183 path_set/tip_count: conclusion is not an equation of spaces (equation of Nat)
+//   PrunedModel/Convex/Kraft.lean:230 path_set/arity_branch: conclusion is not an equation of spaces (LE.le)
+//   PrunedModel/Convex/Kraft.lean:245 path_set/branch_count_hull: conclusion is not an equation of spaces (LE.le)
 //   PrunedModel/Convex/Map.lean:8 path_set/mem_ofMap: binder V : Type
 //   PrunedModel/Convex/Morphisms.lean:18 path_set/mem_hull_max: conclusion is not an equation of spaces (Iff)
 //   PrunedModel/Convex/Morphisms.lean:27 path_set/hull_unwrap: conclusion is not an equation of spaces (Iff)
@@ -2798,17 +2815,21 @@ pub fn laws() -> Vec<ZippyLaw> {
 //   PrunedModel/Convex/PathSetRecursive.lean:82 path_set/retain_cons: conclusion is not an equation of spaces (Iff)
 //   PrunedModel/Convex/PathSetRecursive.lean:96 path_set/child_of_unwrap: conclusion is not an equation of spaces (PrunedModel.Convex.Child)
 //   PrunedModel/Convex/PathSetRecursive.lean:99 path_set/mem_head_expansion: binder f : PathMapModel.Path → PrunedModel.PathSpace
-//   PrunedModel/Convex/PathSetRecursive.lean:107 path_set/mem_common_head_expansion: binder f : PathMapModel.Path → PrunedModel.PathSpace
-//   PrunedModel/Convex/PathSetRecursive.lean:117 path_set/divergence_root_test: conclusion is not an equation of spaces (Iff)
-//   PrunedModel/Convex/PathSetRecursive.lean:127 path_set/basisRec_spec: binder n : Nat
-//   PrunedModel/Convex/PathSetRecursive.lean:147 path_set/hullRec_spec: binder n : Nat
-//   PrunedModel/Convex/PathSetRecursive.lean:170 path_set/divergenceRec_spec: binder n : Nat
-//   PrunedModel/Convex/PathSetRecursive.lean:205 path_set/retainRec_spec: binder n : Nat
-//   PrunedModel/Convex/PathSetRecursive.lean:234 path_set/basis_recursive: mentions PrunedModel.Convex.basisRec
-//   PrunedModel/Convex/PathSetRecursive.lean:239 path_set/hull_recursive: mentions PrunedModel.Convex.hullRec
-//   PrunedModel/Convex/PathSetRecursive.lean:244 path_set/divergence_recursive: mentions PrunedModel.Convex.divergenceRec
-//   PrunedModel/Convex/PathSetRecursive.lean:257 path_set/branch_recursive: mentions PrunedModel.Convex.divergenceRec
-//   PrunedModel/Convex/PathSetRecursive.lean:261 path_set/retain_recursive: mentions PrunedModel.Convex.retainRec
+//   PrunedModel/Convex/PathSetRecursive.lean:108 path_set/space_eq_root_union_children: mentions PrunedModel.Convex.bind
+//   PrunedModel/Convex/PathSetRecursive.lean:123 path_set/head_unwrap_nonempty: conclusion is not an equation of spaces (Iff)
+//   PrunedModel/Convex/PathSetRecursive.lean:127 path_set/height_unwrap_lt: conclusion is not an equation of spaces (LT.lt)
+//   PrunedModel/Convex/PathSetRecursive.lean:135 path_set/trie_induction: binder motive : PrunedModel.PathSpace → Prop
+//   PrunedModel/Convex/PathSetRecursive.lean:141 path_set/mem_common_head_expansion: binder f : PathMapModel.Path → PrunedModel.PathSpace
+//   PrunedModel/Convex/PathSetRecursive.lean:151 path_set/divergence_root_test: conclusion is not an equation of spaces (Iff)
+//   PrunedModel/Convex/PathSetRecursive.lean:161 path_set/basisRec_spec: binder n : Nat
+//   PrunedModel/Convex/PathSetRecursive.lean:181 path_set/hullRec_spec: binder n : Nat
+//   PrunedModel/Convex/PathSetRecursive.lean:204 path_set/divergenceRec_spec: binder n : Nat
+//   PrunedModel/Convex/PathSetRecursive.lean:239 path_set/retainRec_spec: binder n : Nat
+//   PrunedModel/Convex/PathSetRecursive.lean:268 path_set/basis_recursive: mentions PrunedModel.Convex.basisRec
+//   PrunedModel/Convex/PathSetRecursive.lean:273 path_set/hull_recursive: mentions PrunedModel.Convex.hullRec
+//   PrunedModel/Convex/PathSetRecursive.lean:278 path_set/divergence_recursive: mentions PrunedModel.Convex.divergenceRec
+//   PrunedModel/Convex/PathSetRecursive.lean:291 path_set/branch_recursive: mentions PrunedModel.Convex.divergenceRec
+//   PrunedModel/Convex/PathSetRecursive.lean:295 path_set/retain_recursive: mentions PrunedModel.Convex.retainRec
 //   PrunedModel/Convex/PathSetRoots.lean:13 path_set/divergence_empty_iff: conclusion is not an equation of spaces (Iff)
 //   PrunedModel/Convex/PathSetRoots.lean:31 path_set/comparable_antichains: hypothesis is a ∀
 //   PrunedModel/Convex/PathSetRoots.lean:49 path_set/zero_criterion: conclusion is not an equation of spaces (Iff)
@@ -2819,11 +2840,11 @@ pub fn laws() -> Vec<ZippyLaw> {
 //   PrunedModel/Convex/PathSetStructure.lean:10 path_set/mem_unwrap: conclusion is not an equation of spaces (Iff)
 //   PrunedModel/Convex/PathSetStructure.lean:14 path_set/mem_product: conclusion is not an equation of spaces (Iff)
 //   PrunedModel/Convex/PathSetStructure.lean:18 path_set/divergence_unwrap: conclusion is not an equation of spaces (Iff)
-//   PrunedModel/Convex/PathSetStructure.lean:43 path_set/mem_head: conclusion is not an equation of spaces (Iff)
-//   PrunedModel/Convex/PathSetStructure.lean:49 path_set/mem_tails: conclusion is not an equation of spaces (Iff)
-//   PrunedModel/Convex/PathSetStructure.lean:53 path_set/child_head: conclusion is not an equation of spaces (Iff)
-//   PrunedModel/Convex/PathSetStructure.lean:75 path_set/divergence_output_heads: conclusion is not an equation of spaces (And)
-//   PrunedModel/Convex/PathSetStructure.lean:82 path_set/divergence_tails: conclusion is not an equation of spaces (Membership.mem)
+//   PrunedModel/Convex/PathSetStructure.lean:47 path_set/mem_head: conclusion is not an equation of spaces (Iff)
+//   PrunedModel/Convex/PathSetStructure.lean:53 path_set/mem_tails: conclusion is not an equation of spaces (Iff)
+//   PrunedModel/Convex/PathSetStructure.lean:57 path_set/child_head: conclusion is not an equation of spaces (Iff)
+//   PrunedModel/Convex/PathSetStructure.lean:79 path_set/divergence_output_heads: conclusion is not an equation of spaces (And)
+//   PrunedModel/Convex/PathSetStructure.lean:86 path_set/divergence_tails: conclusion is not an equation of spaces (Membership.mem)
 //   PrunedModel/Convex/PathSetUpdates.lean:6 path_set/singleton_bound: conclusion is not an equation of spaces (LE.le)
 //   PrunedModel/Convex/PathSetUpdates.lean:35 path_set/singleton_outputs_comparable: conclusion is not an equation of spaces (Or)
 //   PrunedModel/Convex/PathSetUpdates.lean:44 path_set/count_le_one_of_equal: hypothesis is a ∀

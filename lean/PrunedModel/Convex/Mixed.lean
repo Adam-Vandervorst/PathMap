@@ -40,11 +40,10 @@ open PrunedModel.Convex in
 def pathGeometry {V : Type} (z : Zip V) : String :=
   let a := ofMap (pruned z.makeMap)
   let forks := PrunedModel.Convex.branches a
-  let excess := (forks.keys.map fun p => arity a p - 1).sum
   let n := height a
   let order := match compare (kraft n a) (256 ^ n) with
     | .lt => "<" | .eq => "=" | .gt => ">"
-  s!"{branchRank a},{count (PrunedModel.Convex.hull a)},{excess},{count (diff a forks)},{order}"
+  s!"{branchRank a},{count (PrunedModel.Convex.hull a)},{excess a},{count (diff a forks)},{order}"
 
 end Zip
 end PathMapModel

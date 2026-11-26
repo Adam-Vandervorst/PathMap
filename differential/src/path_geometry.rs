@@ -3,14 +3,14 @@
 use pathmap::{
     PathMap,
     experimental::path_sets::{branches, hull},
-    zipper::Zipper,
+    zipper::{Zipper, ZipperMoving},
 };
 use std::cmp::Ordering;
 
 /// Compare the Kraft weight with one, exactly at any depth. Each unused slot
 /// supplies 256 slots at the next depth. Once more slots remain than there
 /// are keys in the whole input, the inequality is already strict.
-pub(crate) fn kraft_order(a: &PathMap<()>) -> Ordering {
+pub(crate) fn kraft_order<V: Clone + Send + Sync + Unpin>(a: &PathMap<V>) -> Ordering {
     let mut lengths = vec![0usize];
     for (p, _) in a.iter() {
         if lengths.len() <= p.len() {
@@ -32,7 +32,7 @@ pub(crate) fn kraft_order(a: &PathMap<()>) -> Ordering {
     0.cmp(&slots)
 }
 
-pub(crate) fn branch_rank(a: &PathMap<()>) -> usize {
+pub(crate) fn branch_rank<V: Clone + Send + Sync + Unpin>(a: &PathMap<V>) -> usize {
     let mut forks = branches(a);
     let mut rank = 0;
     let height = a.iter().map(|(p, _)| p.len()).max().unwrap_or(0);
@@ -47,28 +47,43 @@ pub(crate) fn branch_rank(a: &PathMap<()>) -> usize {
     rank
 }
 
-pub(crate) fn excess(a: &PathMap<()>, forks: &PathMap<()>) -> usize {
+/// Bare edges can coexist with valued children in a case's physical trie.
+pub(crate) fn occupied_children<V: Clone + Send + Sync + Unpin>(
+    a: &PathMap<V>,
+    p: &[u8],
+) -> Vec<u8> {
+    let mut z = a.read_zipper_at_path(p);
+    z.child_mask()
+        .iter()
+        .filter(|&b| {
+            z.descend_to_byte(b);
+            let live = z.val_count() > 0;
+            z.ascend_byte();
+            live
+        })
+        .collect()
+}
+
+pub(crate) fn excess<V: Clone + Send + Sync + Unpin>(a: &PathMap<V>, forks: &PathMap<()>) -> usize {
     forks
         .iter()
-        .map(|(p, _)| a.read_zipper_at_path(p).child_count().saturating_sub(1))
+        .map(|(p, _)| occupied_children(a, &p).len().saturating_sub(1))
         .sum()
 }
 
-pub(crate) fn profile<V: Clone + Send + Sync + Unpin>(src: &PathMap<V>) -> String {
-    // Remove bare edges before counting children.
-    let a: PathMap<()> = src.iter().map(|(p, _)| (p, ())).collect();
-    let forks = branches(&a);
+pub(crate) fn profile<V: Clone + Send + Sync + Unpin>(a: &PathMap<V>) -> String {
+    let forks = branches(a);
     let generators = a.iter().filter(|(p, _)| !forks.contains(p)).count();
-    let order = match kraft_order(&a) {
+    let order = match kraft_order(a) {
         Ordering::Less => "<",
         Ordering::Equal => "=",
         Ordering::Greater => ">",
     };
     format!(
         "{},{},{},{},{}",
-        branch_rank(&a),
-        hull(&a).val_count(),
-        excess(&a, &forks),
+        branch_rank(a),
+        hull(a).val_count(),
+        excess(a, &forks),
         generators,
         order
     )

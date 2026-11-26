@@ -29,6 +29,7 @@ pub mod model;
 pub mod routes;
 pub mod shape;
 mod structural_laws;
+mod structural_probes;
 pub mod value;
 pub mod zippy_laws;
 pub mod path_set_laws;
@@ -676,7 +677,7 @@ pub fn check_laws<V: FuzzValue>(case: &Case<V>) -> Vec<Divergence> {
         Some(report(name, &cl, &cr, &vl, &vr, note))
     };
 
-    let mut out = if V::IS_SET { structural_laws::check(case) } else { Vec::new() };
+    let mut out = V::structural_laws(case);
     for law in laws::laws::<V>() {
         let inst = laws::instantiate(law, &bind);
         if let Some((l, r)) = sides(&inst) {

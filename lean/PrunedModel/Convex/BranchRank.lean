@@ -20,6 +20,14 @@ private theorem branchIter_shift (a : PathSpace) (n : Nat) :
   | zero => rfl
   | succ n ih => exact congrArg branches ih
 
+@[simp] theorem branchIter_empty (n : Nat) : branchIter (ofPaths []) n = ofPaths [] := by
+  induction n with
+  | zero => rfl
+  | succ n ih => simp [branchIter, ih, branches]
+
+@[simp] theorem branchRank_empty : branchRank (ofPaths []) = 0 := by
+  rw [branchRank.eq_1]; simp [branches]
+
 /-- On a nonempty space the rank is the last nonempty branch iterate. -/
 theorem branchIter_nonempty_iff_le_rank {a : PathSpace} (ha : a ≠ ofPaths []) (n : Nat) :
     branchIter a n ≠ ofPaths [] ↔ n ≤ branchRank a := by
@@ -28,28 +36,62 @@ theorem branchIter_nonempty_iff_le_rank {a : PathSpace} (ha : a ≠ ofPaths []) 
   | succ n ih =>
     rw [branchIter_shift, branchRank.eq_1 a]
     by_cases ends : branches a = ofPaths []
-    · have emptyIter (k : Nat) : branchIter (ofPaths []) k = ofPaths [] := by
-        induction k with
-        | zero => rfl
-        | succ k hk => simp [branchIter, hk, branches]
-      simp [ends, emptyIter]
+    · simp [ends]
     · simp [ends, ih ends]
+
+theorem branchRank_le_height (a : PathSpace) : branchRank a ≤ height a := by
+  by_cases ha : a = ofPaths []
+  · simp [ha]
+  · have live := (branchIter_nonempty_iff_le_rank ha (branchRank a)).mpr (Nat.le_refl _)
+    obtain ⟨p, hp⟩ := (ne_empty_iff _).mp live
+    have := branch_iter_depth a (branchRank a) hp
+    omega
+
+theorem pow_branchRank_le_tip_count {a : PathSpace} (ha : a ≠ ofPaths []) :
+    2 ^ branchRank a ≤ count (hull a) :=
+  branch_leaf_bound ((branchIter_nonempty_iff_le_rank ha _).mpr (Nat.le_refl _))
+
+theorem unwrap_branchIter (a : PathSpace) (q : Path) (n : Nat) :
+    unwrap (branchIter a n) q = branchIter (unwrap a q) n := by
+  induction n with
+  | zero => rfl
+  | succ n ih => simp only [branchIter, unwrap_branches, ih]
+
+private theorem branchIter_ne_iff (b : PathSpace) (n : Nat) :
+    branchIter b n ≠ ofPaths [] ↔ b ≠ ofPaths [] ∧ n ≤ branchRank b := by
+  by_cases hb : b = ofPaths []
+  · simp [hb]
+  · simp [hb, branchIter_nonempty_iff_le_rank hb]
+
+/-- A positive rank threshold is witnessed by two distinct child subtries of a
+    common prefix, each meeting the preceding threshold. -/
+theorem branchRank_succ_le_iff (a : PathSpace) (n : Nat) :
+    n + 1 ≤ branchRank a ↔ ∃ (p : Path) (c d : UInt8), c ≠ d ∧
+      (unwrap a (p ++ [c]) ≠ ofPaths [] ∧ n ≤ branchRank (unwrap a (p ++ [c]))) ∧
+      (unwrap a (p ++ [d]) ≠ ofPaths [] ∧ n ≤ branchRank (unwrap a (p ++ [d]))) := by
+  have key : n + 1 ≤ branchRank a ↔ branchIter a (n + 1) ≠ ofPaths [] := by
+    by_cases ha : a = ofPaths []
+    · simp [ha]
+    · exact (branchIter_nonempty_iff_le_rank ha (n + 1)).symm
+  have child (p : Path) (c : UInt8) : Child (branchIter a n) p c ↔
+      unwrap a (p ++ [c]) ≠ ofPaths [] ∧ n ≤ branchRank (unwrap a (p ++ [c])) := by
+    rw [← branchIter_ne_iff, ← unwrap_branchIter, ne_empty_iff]
+    simp [Child, mem_unwrap]
+  rw [key, ne_empty_iff]
+  simp only [branchIter, branches, mem_divergence_children, child]
 
 private theorem rank_of_branches_eq {a b : PathSpace} (h : branches a = branches b) :
     branchRank a = branchRank b := by
   rw [branchRank.eq_1 a, branchRank.eq_1 b, h]
 
-private abbrev graft (a : PathSpace) (b : Path → PathSpace) :=
-  bind a (fun r => wrap r (b r))
-
 private theorem mem_graft (a : PathSpace) (b : Path → PathSpace) (p : Path) :
-    p ∈ graft a b ↔ ∃ r ∈ a, ∃ s ∈ b r, r ++ s = p := by
-  simp only [graft, mem_bind, mem_wrap]
+    p ∈ bind a (fun r => wrap r (b r)) ↔ ∃ r ∈ a, ∃ s ∈ b r, r ++ s = p := by
+  simp only [mem_bind, mem_wrap]
 
 /-- Two witnesses either fork in the outer code or inside the same graft. -/
 private theorem branches_graft {a : PathSpace} {b : Path → PathSpace}
     (code : Antichain a) (live : ∀ r ∈ a, b r ≠ ofPaths []) :
-    branches (graft a b) = union (graft a (fun r => branches (b r))) (branches a) := by
+    branches (bind a (fun r => wrap r (b r))) = union (bind a (fun r => wrap r (branches (b r)))) (branches a) := by
   apply Zippy.ext
   intro p
   simp only [branches, mem_divergence, mem_union, mem_graft]
@@ -76,8 +118,8 @@ private theorem branches_graft {a : PathSpace} {b : Path → PathSpace}
 
 private theorem graft_absorbs_outer {a : PathSpace} {b : Path → PathSpace}
     (live : ∀ r ∈ a, b r ≠ ofPaths []) :
-    branchRank (union (graft a b) (branches a)) = branchRank (graft a b) := by
-  have covered : ∀ p ∈ branches a, ∃ q ∈ graft a b, (p ≼ q) = true := by
+    branchRank (union (bind a (fun r => wrap r (b r))) (branches a)) = branchRank (bind a (fun r => wrap r (b r))) := by
+  have covered : ∀ p ∈ branches a, ∃ q ∈ bind a (fun r => wrap r (b r)), (p ≼ q) = true := by
     intro p hp
     obtain ⟨r, hr, hpr⟩ := divergence_output_covered hp
     obtain ⟨s, hs⟩ := (ne_empty_iff _).mp (live r hr)
@@ -95,7 +137,6 @@ theorem branchRank_graft {A : PathSpace} {B : Path → PathSpace} {k : Nat}
     (live : ∀ a ∈ A, B a ≠ ofPaths [])
     (equalRank : ∀ a ∈ A, branchRank (B a) = k) :
     branchRank (bind A (fun a => wrap a (B a))) = branchRank A + k := by
-  change branchRank (graft A B) = _
   induction k generalizing B with
   | zero =>
     simp only [Nat.add_zero]
@@ -121,19 +162,19 @@ theorem branchRank_graft {A : PathSpace} {B : Path → PathSpace} {k : Nat}
       rw [branchRank.eq_1 (B a), dif_neg (hn a ha')] at h
       exact Nat.succ.inj h
     have split := branches_graft code live
-    have hasFork : branches (graft A B) ≠ ofPaths [] := by
+    have hasFork : branches (bind A (fun r => wrap r (B r))) ≠ ofPaths [] := by
       obtain ⟨a, ha'⟩ := (ne_empty_iff _).mp ha
       obtain ⟨q, hq⟩ := (ne_empty_iff _).mp (hn a ha')
       rw [split]
       exact (ne_empty_iff _).mpr ⟨a ++ q, mem_union_left _ ((mem_graft _ _ _).mpr ⟨a, ha', q, hq, rfl⟩)⟩
-    rw [branchRank.eq_1 (graft A B), dif_neg hasFork, split, graft_absorbs_outer hn, ih hn hr,
+    rw [branchRank.eq_1 (bind A (fun r => wrap r (B r))), dif_neg hasFork, split, graft_absorbs_outer hn, ih hn hr,
       Nat.add_assoc]
 
 /-- A uniform graft is concatenation of path sets. -/
 theorem branchRank_product {a b : PathSpace} (code : Antichain a)
     (ha : a ≠ ofPaths []) (hb : b ≠ ofPaths []) :
     branchRank (product a b) = branchRank a + branchRank b := by
-  have he : product a b = graft a (fun _ => b) :=
+  have he : product a b = bind a (fun r => wrap r b) :=
     Zippy.ext (fun p => (mem_product a b p).trans (mem_graft a _ p).symm)
   rw [he]
   exact branchRank_graft code ha (fun _ _ => hb) (fun _ _ => rfl)

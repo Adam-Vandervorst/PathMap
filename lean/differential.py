@@ -579,8 +579,8 @@ class ConvexInputs(InputSource):
             blob.append(op)
             # Compose the operation with itself, checking stable results.
             blob.append(op)
-            if op == 66 or op == 69:
-                blob.append(75)  # geometry of tips and branch points
+            if op in (65, 66, 69, 70, 71, 74):
+                blob.append(75)  # geometry after native and zipper basis, hull and branches
         return bytes(blob)
 
 
