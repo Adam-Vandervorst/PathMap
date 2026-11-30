@@ -1103,6 +1103,9 @@ impl<'a, V: Clone + Send + Sync + Unpin, A: Allocator + 'a> WriteZipperCore<'a, 
         PathMap::new_with_root_in(root_node, root_val, self.alloc.clone())
     }
     fn get_trie_ref(&self) -> TrieRef<'_, V, A> {
+        if !self.path_exists() {
+            return TrieRefOwned::new_invalid_in(self.alloc.clone()).into()
+        }
         let root_val = self.val().cloned();
 
         let root_node = self.get_focus().into_option();
