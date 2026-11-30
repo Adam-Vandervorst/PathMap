@@ -80,9 +80,7 @@ the time equal to, a superset of, a subset of the first, or empty, so the
   `a..=b` with `a > b` is empty (std's `RangeInclusive::is_empty`, and what
   `from_range` documents for `start >= end`), and so is a range that has been
   iterated to its end (std: its `start()`/`end()` are then unspecified; its
-  `RangeBounds` say empty).  Release builds are checked on `a > b`;
-  `BlockRange::new` `debug_assert`s `start <= end`, so a debug build panics
-  there (findings M3).  `bm_program` (op 28) only uses ordered ranges.
+  `RangeBounds` say empty).  `bm_program` (op 28) only uses ordered ranges.
 * **`Debug`** is `f.debug_set()` over the members (std's documented
   `{a, b}` / pretty `{\n    a,\n}` format), newlines rendered as `\n`.  The
   iterators' `Debug` prints `core::any::type_name`, whose text std does not

@@ -414,10 +414,9 @@ pub fn step(op: usize, d: &mut Dec) -> StepResult {
         }
         // `set_` / `clear_` / `toggle_inclusive_bit_range`.  `k := u8 % 9`:
         // the op is `k % 3`; the range (`a b`), by `k / 3`: `0` put in order,
-        // `1` `a..=b` as given (empty when `a > b`; a `debug_assert` in debug
-        // builds, see the findings), `2` `a..=b` after iterating it to the end
-        // (an exhausted, so empty, range).  The answer is tagged with the range
-        // shape (`o`, `g`, `x`) so a KNOWN entry can name the exhausted one.
+        // `1` `a..=b` as given (empty when `a > b`), `2` `a..=b` after iterating
+        // it to the end (an exhausted, so empty, range).  The answer is tagged
+        // with the range shape (`o`, `g`, `x`).
         20 => {
             let w = dec_mask(d)?;
             let k = d.modn(9)?;

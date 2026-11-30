@@ -88,6 +88,10 @@ The same mechanism applies to every `Lattice` type using the default
 
 ## M2: the inclusive-range edits act on an exhausted `RangeInclusive`
 
+**Fixed** by `fix/byte-mask-empty-inclusive-range` (e7a566dc, carried on this branch):
+the three methods return early on `range.is_empty()` and are no longer `const`
+(`is_empty` is not); the KNOWN entry `[u-mask M2: incl_range_exhausted]` is gone.
+
 `ByteMask::set_inclusive_bit_range` / `clear_` / `toggle_` take a
 `RangeInclusive<u8>` and read only `start()` and `end()`.  A `RangeInclusive`
 that has been iterated to its end is empty (`is_empty()` is true; std says its
@@ -116,6 +120,8 @@ assert!(m.test_bit(9));                                    // but bit 9 is set h
 Fix: return early on `range.is_empty()` (which also covers M3).
 
 ## M3 (debug builds only): an empty `a..=b` with `a > b` trips a `debug_assert`
+
+**Fixed** by the same commit as M2.
 
 `BlockRange::new` has `debug_assert!(start <= end)`, so
 `m.set_inclusive_bit_range(5..=4)` panics in a debug build
