@@ -200,6 +200,38 @@ impl<'prefix, Z>  PrefixZipper<'prefix, Z>
     }
 }
 
+impl<'prefix, Z>  PrefixZipper<'prefix, Z>
+    where
+        Z: ZipperMoving
+{
+    /// Moves to the next (`NEXT`) or previous sibling byte
+    fn to_sibling_byte<const NEXT: bool>(&mut self) -> Option<u8> {
+        match self.position {
+            PrefixPos::Source => {
+                let byte = if NEXT { self.source.to_next_sibling_byte() } else { self.source.to_prev_sibling_byte() }?;
+                *self.path.last_mut().unwrap() = byte;
+                Some(byte)
+            },
+            //One byte off the prefix, the parent is on the prefix, and its only child is the next
+            // prefix byte
+            PrefixPos::PrefixOff { valid, invalid: 1 } if self.source.path_exists() => {
+                let byte = self.prefix[self.origin_depth + valid];
+                let focus_byte = self.path.last_mut().unwrap();
+                if (NEXT && byte > *focus_byte) || (!NEXT && byte < *focus_byte) {
+                    *focus_byte = byte;
+                    self.set_valid(valid + 1);
+                    Some(byte)
+                } else {
+                    None
+                }
+            },
+            //A focus on the prefix is its parent's only child, and further off the prefix the
+            // parent doesn't exist
+            _ => None,
+        }
+    }
+}
+
 impl<'prefix, Z>  PrefixZipper<'prefix, Z> {
     /// Private function to deal with `at` methods, that take paths relative to the zipper focus
     #[inline]
@@ -435,7 +467,11 @@ impl<'prefix, Z> ZipperMoving for PrefixZipper<'prefix, Z>
     }
 
     fn val_count(&self) -> usize {
-        self.source.val_count()
+        match self.position {
+            //Off the prefix there is nothing, but the source is still at its root
+            PrefixPos::PrefixOff {..} => 0,
+            _ => self.source.val_count(),
+        }
     }
 
     fn descend_to_existing<K: AsRef<[u8]>>(&mut self, patho: K) -> usize {
@@ -504,28 +540,23 @@ impl<'prefix, Z> ZipperMoving for PrefixZipper<'prefix, Z>
         //Consuming the remainder of the prefix is itself a movement, so it must be reflected in the
         // return value even when the source zipper can't descend any further
         let descended_prefix = self.consume_prefix(obs);
+        //The source's root ends the descent like any other location if it has a value or doesn't
+        // have exactly one child
+        if descended_prefix && (self.source.is_val() || self.source.child_count() != 1) {
+            return true;
+        }
         //Fan the descended bytes out to our own path buffer as well as the caller's observer
         descended_prefix | self.source.descend_until_observed(&mut (&mut self.path, &mut *obs))
     }
 
     #[inline]
     fn to_next_sibling_byte(&mut self) -> Option<u8> {
-        if !self.position.is_source() {
-            return None;
-        }
-        let byte = self.source.to_next_sibling_byte()?;
-        *self.path.last_mut().unwrap() = byte;
-        Some(byte)
+        self.to_sibling_byte::<true>()
     }
 
     #[inline]
     fn to_prev_sibling_byte(&mut self) -> Option<u8> {
-        if !self.position.is_source() {
-            return None;
-        }
-        let byte = self.source.to_prev_sibling_byte()?;
-        *self.path.last_mut().unwrap() = byte;
-        Some(byte)
+        self.to_sibling_byte::<false>()
     }
     fn ascend(&mut self, steps: usize) -> usize {
         let ascended = match self.ascend_n(steps) {
@@ -654,7 +685,21 @@ impl<'prefix, Z> ZipperIteration for PrefixZipper<'prefix, Z>
             obs.ascend(depth);
             return false;
         }
-        if self.position.is_invalid() {
+        if let PrefixPos::PrefixOff { valid, invalid } = self.position {
+            //Off the prefix, the only location that can follow the focus is on the prefix: it must
+            // sort after the focus, and the common root must be on the prefix (where the focus left
+            // it, or above)
+            let mismatch = self.origin_depth + valid;
+            if k >= invalid && self.path[mismatch] < self.prefix[mismatch] && self.source.path_exists() {
+                self.ascend(invalid);
+                obs.ascend(invalid);
+                if self.descend_first_k_path_observed(invalid, obs) {
+                    return true;
+                }
+                self.ascend(k - invalid);
+                obs.ascend(k - invalid);
+                return false;
+            }
             self.ascend(k);
             obs.ascend(k);
             return false;
@@ -1323,5 +1368,76 @@ mod tests {
         dst.write_zipper().graft(&pz);
         assert_eq!(dump(&dst), stem);
         assert!(pz.trie_ref_at_path(&[2u8, 3]).path_exists());
+    }
+
+    /// Moves that end, start or look one byte off the prefix, or stop at the source's root
+    #[test]
+    fn prefix_zipper_moves_around_the_prefix() {
+        use crate::utils::ByteMask;
+        use crate::zipper::*;
+        //`descend_until` stops at the source's root when it has a value or branches
+        let src: PathMap<u64> = [(&[][..], 5u64), (&[3u8, 4][..], 6)].into_iter().collect();
+        let mut pz = PrefixZipper::new(&[1u8][..], src.read_zipper());
+        assert!(pz.descend_until());
+        assert_eq!(pz.path(), &[1]);
+        assert_eq!(pz.val(), Some(&5));
+        assert!(pz.descend_until());
+        assert_eq!(pz.path(), &[1, 3, 4]);
+        let src: PathMap<u64> = [(&[3u8][..], 1u64), (&[4u8][..], 2)].into_iter().collect();
+        let mut pz = PrefixZipper::new(&[1u8, 2][..], src.read_zipper());
+        assert!(pz.descend_until_max_bytes(5));
+        assert_eq!(pz.path(), &[1, 2]);
+        assert_eq!(pz.child_count(), 2);
+
+        //One byte off the prefix, the next prefix byte is a sibling
+        let src: PathMap<u64> = [(&[9u8][..], 1u64), (&[8u8][..], 2)].into_iter().collect();
+        let mut pz = PrefixZipper::new(&[2u8][..], src.read_zipper());
+        pz.descend_to_byte(0);
+        assert_eq!(pz.to_next_sibling_byte(), Some(2));
+        assert_eq!(pz.path(), &[2]);
+        assert_eq!(pz.child_mask(), ByteMask::from_iter([8u8, 9]));
+        assert_eq!(pz.to_next_sibling_byte(), None);
+        assert_eq!(pz.to_prev_sibling_byte(), None);
+        pz.reset();
+        pz.descend_to_byte(3);
+        assert_eq!(pz.to_next_sibling_byte(), None);
+        assert_eq!(pz.to_prev_sibling_byte(), Some(2));
+        assert_eq!(pz.get_val_at(&[9u8]), Some(&1));
+        pz.reset();
+        pz.descend_to(&[0u8, 0]);
+        assert_eq!(pz.to_next_sibling_byte(), None);
+        pz.reset();
+        pz.descend_to_byte(0);
+        assert!(pz.to_next_step());
+        assert_eq!(pz.path(), &[2]);
+        pz.reset();
+        pz.descend_to_byte(3);
+        assert!(pz.to_prev_step());
+        assert_eq!(pz.path(), &[2, 9]);
+        pz.reset();
+        pz.descend_to_byte(1);
+        assert!(pz.to_next_k_path(1));
+        assert_eq!(pz.path(), &[2]);
+        pz.reset();
+        pz.descend_to(&[1u8, 0]);
+        assert!(pz.to_next_k_path(2));
+        assert_eq!(pz.path(), &[2, 8]);
+        pz.reset();
+        pz.descend_to(&[1u8, 0]);
+        assert!(!pz.to_next_k_path(1));
+        assert_eq!(pz.path(), &[1]);
+        pz.reset();
+        pz.descend_to_byte(3);
+        assert!(!pz.to_next_k_path(1));
+        assert_eq!(pz.path(), &[]);
+
+        //`val_count` off the prefix
+        pz.reset();
+        assert_eq!(pz.val_count(), 2);
+        pz.descend_to_byte(0);
+        assert_eq!(pz.val_count(), 0);
+        pz.reset();
+        pz.descend_to(&[2u8, 9]);
+        assert_eq!(pz.val_count(), 1);
     }
 }
