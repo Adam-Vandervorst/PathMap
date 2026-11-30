@@ -88,9 +88,13 @@ The same mechanism applies to every `Lattice` type using the default
 
 ## M2: the inclusive-range edits act on an exhausted `RangeInclusive`
 
-**Fixed** by `fix/byte-mask-empty-inclusive-range` (e7a566dc, carried on this branch):
-the three methods return early on `range.is_empty()` and are no longer `const`
-(`is_empty` is not); the KNOWN entry `[u-mask M2: incl_range_exhausted]` is gone.
+**Documented, not changed** (`fix/byte-mask-empty-inclusive-range` e84c1569, carried
+on this branch).  The methods stay `const`, and `RangeInclusive::is_empty` is not, so
+only the bounds can be read, and an exhausted range has the bounds `end..=end`.  The
+methods now document that they read only the bounds and don't take a range that
+has been iterated; op 20 no longer passes one (its shape 2 is now a range after
+one `next()`, never exhausted, tag `p`), so there is no KNOWN entry.  The corpus
+file below decodes to that new shape and agrees.
 
 `ByteMask::set_inclusive_bit_range` / `clear_` / `toggle_` take a
 `RangeInclusive<u8>` and read only `start()` and `end()`.  A `RangeInclusive`
@@ -121,7 +125,8 @@ Fix: return early on `range.is_empty()` (which also covers M3).
 
 ## M3 (debug builds only): an empty `a..=b` with `a > b` trips a `debug_assert`
 
-**Fixed** by the same commit as M2.
+**Fixed** by e84c1569 (carried on this branch): `a > b` is checked from the bounds
+and does nothing.  On master the assert also fails const evaluation of such a call.
 
 `BlockRange::new` has `debug_assert!(start <= end)`, so
 `m.set_inclusive_bit_range(5..=4)` panics in a debug build

@@ -41,7 +41,7 @@ raw words with its own arithmetic, so a rendering cannot share a crate bug.
 | 17 | `bm_next_prev` | `next_bit`, `prev_bit` | mask, `b` | least member `> b`, greatest `< b` |
 | 18 | `bm_iter` | `iter`, `ByteMaskIter::new`, `From` ×2, `byte_mask_iter` ×3 | mask, `k%7` | members ascending; then `None` again |
 | 19 | `bm_range_iter` | `range_iter`, `ByteMaskRangeIter::new`, `From` ×2 | mask, `k%4` | maximal runs ascending; then `None` |
-| 20 | `bm_incl_range` | `set_`/`clear_`/`toggle_inclusive_bit_range` | mask, `k%9 a b`: `m ∪ R`, `m \ R`, `m △ R` by `k % 3`; `R` by `k / 3`: `[min a b, max a b]`, `a..=b` as given (empty if `a > b`), `a..=b` exhausted by iteration (empty) | shape tag `o`/`g`/`x`, the mask |
+| 20 | `bm_incl_range` | `set_`/`clear_`/`toggle_inclusive_bit_range` | mask, `k%9 a b`: `m ∪ R`, `m \ R`, `m △ R` by `k % 3`; `R` by `k / 3`: `[min a b, max a b]`, `a..=b` as given (empty if `a > b`), `a..=b` after one `next()` when `a < b` (`[a+1, b]`; never exhausted, which the methods document they don't take) | shape tag `o`/`g`/`p`, the mask |
 | 21 | `bm_debug` | `Debug for ByteMask` (`{:?}`, `{:#?}`) | mask, bool | `f.debug_set()` of the members, decimal |
 | 22 | `bm_binary` | `fmt_binary`, `Debug`/`Display for ByteMaskBinaryFmt` | mask | bits 255..0; again with a space every 8 |
 | 23 | `bm_lattice` | `pjoin`, `pmeet`, `psubtract` on `ByteMask` and `[u64; 4]` | pair | `binResult` of `∪`, `∩`, `\` |
@@ -80,7 +80,10 @@ the time equal to, a superset of, a subset of the first, or empty, so the
   `a..=b` with `a > b` is empty (std's `RangeInclusive::is_empty`, and what
   `from_range` documents for `start >= end`), and so is a range that has been
   iterated to its end (std: its `start()`/`end()` are then unspecified; its
-  `RangeBounds` say empty).  `bm_program` (op 28) only uses ordered ranges.
+  `RangeBounds` say empty).  `set_`/`clear_`/`toggle_inclusive_bit_range` are
+  `const` and read only the bounds, and document that they don't take an
+  exhausted range, so op 20 never passes one (op 2 still checks `from` on
+  one).  `bm_program` (op 28) only uses ordered ranges.
 * **`Debug`** is `f.debug_set()` over the members (std's documented
   `{a, b}` / pretty `{\n    a,\n}` format), newlines rendered as `\n`.  The
   iterators' `Debug` prints `core::any::type_name`, whose text std does not
@@ -435,9 +438,9 @@ def stepMask (op : Nat) (d : Dec) : Option ((String × String) × Dec) :=
       let r := match k / 3 with
         | 0 => inclRange a b
         | 1 => ofNatRange a.toNat (b.toNat + 1)
-        | _ => []
+        | _ => if a < b then ofNatRange (a.toNat + 1) (b.toNat + 1) else ofNatRange a.toNat (b.toNat + 1)
       let m' := if k % 3 == 0 then union m r else if k % 3 == 1 then diff m r else symm m r
-      let tag := if k / 3 == 0 then "o" else if k / 3 == 1 then "g" else "x"
+      let tag := if k / 3 == 0 then "o" else if k / 3 == 1 then "g" else "p"
       some (("bm_incl_range", tag ++ " " ++ showMask m'), d)
   | 21 => do
       let (m, d) ← maskOperand d

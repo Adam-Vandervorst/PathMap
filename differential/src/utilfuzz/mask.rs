@@ -414,9 +414,10 @@ pub fn step(op: usize, d: &mut Dec) -> StepResult {
         }
         // `set_` / `clear_` / `toggle_inclusive_bit_range`.  `k := u8 % 9`:
         // the op is `k % 3`; the range (`a b`), by `k / 3`: `0` put in order,
-        // `1` `a..=b` as given (empty when `a > b`), `2` `a..=b` after iterating
-        // it to the end (an exhausted, so empty, range).  The answer is tagged
-        // with the range shape (`o`, `g`, `x`).
+        // `1` `a..=b` as given (empty when `a > b`), `2` `a..=b` after one
+        // `next()` when `a < b` (never iterated to its end: the methods read only
+        // the bounds and document that an exhausted range is not taken).  The
+        // answer is tagged with the range shape (`o`, `g`, `p`).
         20 => {
             let w = dec_mask(d)?;
             let k = d.modn(9)?;
@@ -427,7 +428,9 @@ pub fn step(op: usize, d: &mut Dec) -> StepResult {
                 1 => a..=b,
                 _ => {
                     let mut r = a..=b;
-                    for _ in r.by_ref() {}
+                    if a < b {
+                        r.next();
+                    }
                     r
                 }
             };
@@ -437,7 +440,7 @@ pub fn step(op: usize, d: &mut Dec) -> StepResult {
                 1 => m.clear_inclusive_bit_range(r),
                 _ => m.toggle_inclusive_bit_range(r),
             }
-            ("bm_incl_range", format!("{} {}", ["o", "g", "x"][k / 3], show(&m)))
+            ("bm_incl_range", format!("{} {}", ["o", "g", "p"][k / 3], show(&m)))
         }
         // `Debug for ByteMask`, plain or alternate (`{:#?}`); newlines as `\n`.
         21 => {
