@@ -37,12 +37,12 @@ and the reasoning.  Found on `fix/fvc-leftovers` (ad250b9) via
 
 | | bug | # | file |
 |---|---|---|---|
-| 11 | `PrefixZipper`: merges from a focus inside the prefix read the source's root node (`get_focus`/`get_focus_at` delegate unadjusted; upstream 1e95979 fixes most of it, still loses the dangling stem over an empty source) | 12 | prefix |
-| 12 | `PrefixZipper::get_focus_at` / `try_borrow_focus` / `trie_ref_at_path` pass the path to the source without accounting for the prefix | 17, 35 | prefix, ops |
-| 13 | `PrefixZipper::descend_until(_max_bytes)` runs past the seam when the source root has a value or branches | 13 | prefix |
-| 14 | `PrefixZipper` sibling moves return `None` one byte off the prefix, so `to_next/prev_step` stop | 14 | prefix |
-| 15 | `PrefixZipper::val_count` off the prefix returns the source's whole count instead of 0 | 15 | prefix |
-| 16 | `PrefixZipper::make_map` returns the whole source off the prefix, and drops the dangling stem inside the prefix over an empty source | 16 | prefix |
+| 11 | `PrefixZipper`: merges from a focus inside the prefix read the source's root node (`get_focus`/`get_focus_at` delegate unadjusted; upstream 1e95979 fixes most of it, still loses the dangling stem over an empty source) **(fixed: `fix/prefix-zipper-view`, carried on this branch)** | 12 | prefix |
+| 12 | `PrefixZipper::get_focus_at` / `try_borrow_focus` / `trie_ref_at_path` pass the path to the source without accounting for the prefix **(fixed: `fix/prefix-zipper-view`, carried on this branch)** | 17, 35 | prefix, ops |
+| 13 | `PrefixZipper::descend_until(_max_bytes)` runs past the seam when the source root has a value or branches **(fixed: `fix/prefix-zipper-view`, carried on this branch)** | 13 | prefix |
+| 14 | `PrefixZipper` sibling moves return `None` one byte off the prefix, so `to_next/prev_step` stop **(fixed: `fix/prefix-zipper-view`, carried on this branch)** | 14 | prefix |
+| 15 | `PrefixZipper::val_count` off the prefix returns the source's whole count instead of 0 **(fixed: `fix/prefix-zipper-view`, carried on this branch)** | 15 | prefix |
+| 16 | `PrefixZipper::make_map` returns the whole source off the prefix, and drops the dangling stem inside the prefix over an empty source **(fixed: `fix/prefix-zipper-view`, carried on this branch)** | 16 | prefix |
 | 17 | `OverlayZipper::ascend_until` / `ascend_until_branch` climb past a branch formed by the union, and stop at a value the mapping filtered out **(fixed: `fix/overlay-zipper-until-moves`, carried on this branch)** | 2 | overlay-exp |
 | 18 | `OverlayZipper::descend_until(_max_bytes)` stops at a source value the mapping filtered out **(fixed: `fix/overlay-zipper-until-moves`, carried on this branch)** | 3 | overlay-exp |
 | 19 | `EmptyZipper::to_next_val` / `to_next_get_val` do not rewind to the root (issue #137 class; b5a0fb9 fixed only `to_next_k_path`) **(fixed: `fix/empty-zipper-to-next-val-rewind`, carried on this branch)** | 19 | prefix |

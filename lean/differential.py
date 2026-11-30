@@ -237,49 +237,6 @@ KNOWN = [
      "moves and until reset [product_empty_factor]"),
     # Source-specific entries first (keyed on `src:<source>`), so a
     # generic op-name entry below cannot claim them.
-    (["src:prefix", "READ-SIDE", "DANGLING-KEPT", " e0 v- c0 n"],
-     "PrefixZipper::val_count() at a focus that has left the prefix reports "
-     "the source's whole value count instead of 0 "
-     "[prefix: val_count_off_prefix, lean/findings/prefix.md]"),
-    (["src:prefix", "make_map_val_count ret=0"],
-     "PrefixZipper::make_map() at a focus that has left the prefix returns the "
-     "whole source trie instead of an empty map "
-     "[prefix: make_map_off_prefix, lean/findings/prefix.md]"),
-    # join_map_into reads the read zipper's make_map().  Off the prefix the
-    # crate joins in the whole source (more locations than the model: only
-    # reaches the first divergence when the source holds no values, else the
-    # val_count entry above fires first); inside the prefix over an empty
-    # source it joins in nothing (fewer).
-    (["src:prefix", "join_map_into", "WRITE-SIDE", "DANGLING-KEPT"],
-     "PrefixZipper::make_map() at a focus that has left the prefix returns the "
-     "whole source trie, which join_map_into() then joins "
-     "[prefix: make_map_off_prefix, lean/findings/prefix.md]"),
-    (["src:prefix", "join_map_into", "CONTENT-DROPPED"],
-     "PrefixZipper::make_map() from inside the prefix drops the (dangling) rest "
-     "of the prefix when the source's trie is empty, so join_map_into() adds "
-     "nothing [prefix: make_map_drops_empty_stem, lean/findings/prefix.md]"),
-    (["src:prefix", "join_map_into ret=Element", "join_map_into ret=None"],
-     "PrefixZipper::make_map() from inside the prefix drops the (dangling) rest "
-     "of the prefix when the source's trie is empty, so join_map_into() adds "
-     "nothing [prefix: make_map_drops_empty_stem, lean/findings/prefix.md]"),
-    (["src:prefix", "descend_until", "READ-SIDE"],
-     "PrefixZipper::descend_until() crosses the seam: after consuming the "
-     "prefix it keeps descending into the source past the source's root value "
-     "[prefix: descend_until_crosses_seam_value, lean/findings/prefix.md]"),
-    (["src:prefix", "sibling_byte", "READ-SIDE"],
-     "PrefixZipper::to_next/prev_sibling_byte() return None one byte off the "
-     "prefix, where the prefix byte is a sibling "
-     "[prefix: sibling_off_prefix, lean/findings/prefix.md]"),
-    (["src:prefix", "_step", "READ-SIDE"],
-     "PrefixZipper::to_next/prev_sibling_byte() return None one byte off the "
-     "prefix, where the prefix byte is a sibling, so to_next/prev_step stop "
-     "[prefix: sibling_off_prefix, lean/findings/prefix.md]"),
-    # PrefixZipper's ZipperInfallibleSubtries internals forward to the source
-    # zipper unadjusted, like its trie_ref_at_path (prefix P6); lean/findings/ops.md.
-    (["src:prefix", "focus_probe ret=Rg"],
-     "PrefixZipper::get_focus_at()/try_borrow_focus() forward to the source "
-     "zipper without accounting for the prefix: no node inside the prefix, "
-     "Some off it [ops: prefix_focus_ignores_prefix]"),
     # --source dependent-lazy exists to replay two DependentProductZipperG
     # entry defects (lean/findings/dependent.md D1, D2) that make what the
     # zipper presents depend on its history; they surface under any op and
@@ -455,17 +412,6 @@ KNOWN = [
      "TrieRefOwned::new_with_node_and_val_in drops the location and its value "
      "when the node below it is empty (TrieRefOwned::from(PathMap), "
      "write zippers' get_trie_ref) [trie_ref_owned_empty_node]"),
-    # After the generic TrieRefOwned entry: an empty map's owned trie ref is
-    # that bug, not PrefixZipper's.
-    # Op 75 is ret-only (no side tag).  Mode 0 is PrefixZipper's own
-    # trie_ref_at_path, which hands `p` to the source unadjusted; modes 1-3
-    # go through make_map/get_trie_ref and inherit the make_map entries above.
-    (["src:prefix", "trie_ref_probe"],
-     "PrefixZipper::trie_ref_at_path() passes the path to the source zipper "
-     "without stripping the rest of the prefix (and from a focus off the "
-     "prefix reads the source anyway); the make_map-based trie refs inherit "
-     "make_map's off-prefix / empty-stem bugs "
-     "[prefix: trie_ref_ignores_prefix, lean/findings/prefix.md]"),
     (["src:owned", "crate: RCLONE _;"],
      "ReadZipperOwned::clone() returns a zipper at the root, not at the "
      "original's focus [owned_clone_resets_focus]"),

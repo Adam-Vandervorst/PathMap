@@ -78,22 +78,10 @@ def prefixView (m1 : PathMap UInt64) (r0 r1 : Path) : PathMap UInt64 × Path :=
   let (p, src, k, _) := prefixConfig r0 r1
   ((m1.subtrie src).prependPath p, p.take k)
 
-/-- Merges are served only from a focus at or below `P` (in the source).
-
-KNOWN CRATE BUG (`lean/findings/prefix.md`, "merge from the prefix stem"): from
-a focus inside the prefix, or one that has left it, `get_focus` hands the
-merges the source's *root node* (the source zipper sits at its root there), so
-they read the wrong trie and corrupt map0 for the rest of the run.  The view
-above already says what they should read; this veto (`merge_at` in
-`prefix.rs`) only keeps the known bug from masking everything after it. -/
-def prefixMergeAt (r0 r1 focus : Path) : Bool :=
-  (prefixConfig r0 r1).1.isPrefixOf focus
-
 def Source.prefix : Source :=
   { name := "prefix"
     view := fun _ m1 r0 r1 => prefixView m1 r0 r1
-    caps := { trieRef := true, witnessIter := true }
-    mergeAt := fun _ _ r0 r1 focus => prefixMergeAt r0 r1 focus }
+    caps := { trieRef := true, witnessIter := true } }
 
 /-! ## Fixtures
 

@@ -60,22 +60,8 @@ pub fn config(root0: &[u8], root1: &[u8]) -> Config {
     Config { prefix, source_root, k, with_origin }
 }
 
-/// Merges skip unless the focus is in the source (at or below `P`).
-///
-/// KNOWN CRATE BUG (`lean/findings/prefix.md`, "merge from the prefix stem"):
-/// `get_focus`/`get_focus_at` delegate to the source zipper, which sits at its
-/// own root while the focus is inside the prefix, so `graft`, `join_into`,
-/// `meet_into`, ... read the source's root node instead of "rest of the prefix,
-/// then the source", and a focus that has left the prefix reads the whole
-/// source instead of nothing.  It corrupts map0 for the rest of the run, so
-/// those merges are skipped (`Source.prefix.mergeAt` mirrors this).  Fixed
-/// upstream by 1e95979, which this branch does not have.
-fn merge_at<Z>(z: &PrefixZipper<'_, Z>) -> bool {
-    z.prefix_path_below_focus() == Some(&[][..])
-}
-
 impl<'pre, 'a, 'p> ReadSource for PrefixZipper<'pre, ReadZipperUntracked<'a, 'p, u64>> {
-    full_read_source!("skip:prefix", |z| merge_at(z));
+    full_read_source!("skip:prefix");
     crate::trie_ref_source!();
     crate::witness_iter_source!();
 }
