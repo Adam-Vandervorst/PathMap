@@ -196,6 +196,10 @@ Corpus: `prefix-meet_2-keeps-dangling.bin`.
 
 ## Bug E1: `EmptyZipper::to_next_val` does not rewind
 
+**Fixed** by `fix/empty-zipper-to-next-val-rewind` (6c9d120c, carried on this branch): it
+rewinds to the root and reports the ascent.  The three KNOWN entries
+(`[empty: to_next_val_no_rewind]`) are gone.
+
 `to_next_val_observed` and `to_next_get_val_observed` return `false`/`None`
 without moving; the trait says they return `false` having "encountered the
 root", i.e. the zipper is back at its root (the native zipper, and

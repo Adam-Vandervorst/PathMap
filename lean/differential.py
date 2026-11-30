@@ -274,21 +274,12 @@ KNOWN = [
      "PrefixZipper::to_next/prev_sibling_byte() return None one byte off the "
      "prefix, where the prefix byte is a sibling, so to_next/prev_step stop "
      "[prefix: sibling_off_prefix, lean/findings/prefix.md]"),
-    (["src:empty", "to_next_val", "READ-SIDE"],
-     "EmptyZipper::to_next_val() returns false without rewinding to the root "
-     "[empty: to_next_val_no_rewind, lean/findings/prefix.md]"),
-    (["src:empty", "witness_next_val", "READ-SIDE"],
-     "EmptyZipper::to_next_get_val_with_witness(_observed)() returns None without "
-     "rewinding to the root [empty: to_next_val_no_rewind, lean/findings/prefix.md]"),
     # PrefixZipper's ZipperInfallibleSubtries internals forward to the source
     # zipper unadjusted, like its trie_ref_at_path (prefix P6); lean/findings/ops.md.
     (["src:prefix", "focus_probe ret=Rg"],
      "PrefixZipper::get_focus_at()/try_borrow_focus() forward to the source "
      "zipper without accounting for the prefix: no node inside the prefix, "
      "Some off it [ops: prefix_focus_ignores_prefix]"),
-    (["src:empty", "to_next_get_val", "READ-SIDE"],
-     "EmptyZipper::to_next_get_val() returns None without rewinding to the root "
-     "[empty: to_next_val_no_rewind, lean/findings/prefix.md]"),
     # --source dependent-lazy exists to replay two DependentProductZipperG
     # entry defects (lean/findings/dependent.md D1, D2) that make what the
     # zipper presents depend on its history; they surface under any op and
@@ -318,17 +309,6 @@ KNOWN = [
     (["join_into"],
      "join_into() drops the source subtrie when the destination map is empty "
      "[join_into_empty_dst]"),
-    # OverlayZipper (differential/src/sources/overlay.rs).  Before the generic
-    # `ascend_until` entry below, which would otherwise swallow them.  See
-    # lean/findings/overlay-exp.md.
-    (["src:overlay", "ascend_until", "READ-SIDE"],
-     "OverlayZipper::ascend_until()/ascend_until_branch() stop only where a "
-     "*source* branches or has a value: they climb past a branch formed by the "
-     "union, and stop at a value the mapping filtered out "
-     "[overlay_ascend_until_union_branch]"),
-    (["src:overlay-filter", "descend_until"],
-     "OverlayZipper::descend_until() stops at a source value that the mapping "
-     "filtered out [overlay_descend_until_filtered_value]"),
     # WRITE-SIDE: this is a write-zipper bug; without the tag it would also
     # swallow a read source's own ascend_until divergence.
     (["ascend_until", "WRITE-SIDE"],

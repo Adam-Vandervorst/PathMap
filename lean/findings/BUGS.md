@@ -43,9 +43,9 @@ and the reasoning.  Found on `fix/fvc-leftovers` (ad250b9) via
 | 14 | `PrefixZipper` sibling moves return `None` one byte off the prefix, so `to_next/prev_step` stop | 14 | prefix |
 | 15 | `PrefixZipper::val_count` off the prefix returns the source's whole count instead of 0 | 15 | prefix |
 | 16 | `PrefixZipper::make_map` returns the whole source off the prefix, and drops the dangling stem inside the prefix over an empty source | 16 | prefix |
-| 17 | `OverlayZipper::ascend_until` / `ascend_until_branch` climb past a branch formed by the union, and stop at a value the mapping filtered out | 2 | overlay-exp |
-| 18 | `OverlayZipper::descend_until(_max_bytes)` stops at a source value the mapping filtered out | 3 | overlay-exp |
-| 19 | `EmptyZipper::to_next_val` / `to_next_get_val` do not rewind to the root (issue #137 class; b5a0fb9 fixed only `to_next_k_path`) | 19 | prefix |
+| 17 | `OverlayZipper::ascend_until` / `ascend_until_branch` climb past a branch formed by the union, and stop at a value the mapping filtered out **(fixed: `fix/overlay-zipper-until-moves`, carried on this branch)** | 2 | overlay-exp |
+| 18 | `OverlayZipper::descend_until(_max_bytes)` stops at a source value the mapping filtered out **(fixed: `fix/overlay-zipper-until-moves`, carried on this branch)** | 3 | overlay-exp |
+| 19 | `EmptyZipper::to_next_val` / `to_next_get_val` do not rewind to the root (issue #137 class; b5a0fb9 fixed only `to_next_k_path`) **(fixed: `fix/empty-zipper-to-next-val-rewind`, carried on this branch)** | 19 | prefix |
 
 ## Wrong answers: empty nodes left behind (layout-dependent state)
 
