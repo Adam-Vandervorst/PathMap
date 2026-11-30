@@ -327,30 +327,37 @@ impl ByteMask {
         None
     }
 
-    /// turns on bits in inclusive range `start..=end`
+    /// Turns on the bits in `range`
+    ///
+    /// An empty range changes nothing: `a..=b` with `a > b`, or a range that has been iterated to
+    /// its end, as with [`ByteMask::from_range`].
     #[inline(always)]
-    pub const fn set_inclusive_bit_range(&mut self, range: RangeInclusive<u8>) {
-        let b = BlockRange::new(*range.start(), *range.end());
+    pub fn set_inclusive_bit_range(&mut self, range: RangeInclusive<u8>) {
+        let Some(b) = BlockRange::of(&range) else { return };
 
         self.0[0] |= b.u64_block(0);
         self.0[1] |= b.u64_block(1);
         self.0[2] |= b.u64_block(2);
         self.0[3] |= b.u64_block(3);
     }
-    /// turns off bits in inclusive range `start..=end`
+    /// Turns off the bits in `range`
+    ///
+    /// An empty range changes nothing, as in [`set_inclusive_bit_range`](Self::set_inclusive_bit_range).
     #[inline(always)]
-    pub const fn clear_inclusive_bit_range(&mut self, range: RangeInclusive<u8>) {
-        let b = BlockRange::new(*range.start(), *range.end());
+    pub fn clear_inclusive_bit_range(&mut self, range: RangeInclusive<u8>) {
+        let Some(b) = BlockRange::of(&range) else { return };
 
         self.0[0] &= !b.u64_block(0);
         self.0[1] &= !b.u64_block(1);
         self.0[2] &= !b.u64_block(2);
         self.0[3] &= !b.u64_block(3);
     }
-    /// flips all bits in inclusive range `start..=end`
+    /// Flips the bits in `range`
+    ///
+    /// An empty range changes nothing, as in [`set_inclusive_bit_range`](Self::set_inclusive_bit_range).
     #[inline(always)]
-    pub const fn toggle_inclusive_bit_range(&mut self, range: RangeInclusive<u8>) {
-        let b = BlockRange::new(*range.start(), *range.end());
+    pub fn toggle_inclusive_bit_range(&mut self, range: RangeInclusive<u8>) {
+        let Some(b) = BlockRange::of(&range) else { return };
 
         self.0[0] ^= b.u64_block(0);
         self.0[1] ^= b.u64_block(1);
@@ -368,6 +375,18 @@ struct BlockRange {
     bit_end     : u8,
 }
 impl BlockRange {
+    /// The blocks of `range`, or `None` if it is empty
+    ///
+    /// A `RangeInclusive` iterated to its end is empty although its `start()` and `end()` no
+    /// longer say so, and only the (non-`const`) `is_empty` can tell.
+    #[inline(always)]
+    fn of(range: &RangeInclusive<u8>) -> Option<Self> {
+        if range.is_empty() {
+            None
+        } else {
+            Some(Self::new(*range.start(), *range.end()))
+        }
+    }
     #[inline(always)]
     const fn new(start : u8, end : u8) -> Self {
         core::debug_assert!(start<=end);
@@ -1212,6 +1231,34 @@ mod tests {
         assert_eq!(left.pmeet(&right), AlgebraicResult::Element(ByteMask::from(2)));
         assert_eq!(left.psubtract(&right), AlgebraicResult::Element(ByteMask::from(1)));
         assert_eq!(left.psubtract(&left), AlgebraicResult::None);
+    }
+
+    /// An empty `RangeInclusive` names no bits, whether it is `a..=b` with `a > b` or a range that
+    /// was iterated to its end (whose `start()` and `end()` then both read `end`)
+    #[test]
+    fn byte_mask_inclusive_range_empty() {
+        let base = ByteMask::from_iter([4u8, 5, 9, 200]);
+        let mut exhausted = 5u8..=9;
+        for _ in exhausted.by_ref() {}
+        assert!(exhausted.is_empty());
+        let mut exhausted_single = 9u8..=9;
+        exhausted_single.next();
+        for range in [exhausted, exhausted_single, 5u8..=4, 255u8..=0] {
+            assert_eq!(ByteMask::from(range.clone()), ByteMask::EMPTY, "{range:?}");
+            let mut m = base;
+            m.set_inclusive_bit_range(range.clone());
+            assert_eq!(m, base, "set {range:?}");
+            m.clear_inclusive_bit_range(range.clone());
+            assert_eq!(m, base, "clear {range:?}");
+            m.toggle_inclusive_bit_range(range.clone());
+            assert_eq!(m, base, "toggle {range:?}");
+        }
+        //A range partly iterated still covers what is left of it
+        let mut partial = 5u8..=9;
+        partial.next();
+        let mut m = ByteMask::EMPTY;
+        m.set_inclusive_bit_range(partial.clone());
+        assert_eq!(m, ByteMask::from(partial));
     }
 
     #[test]fn byte_mask_inclusive_range_test() {
