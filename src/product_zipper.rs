@@ -328,86 +328,26 @@ impl<'trie, V: Clone + Send + Sync + Unpin + 'trie, A: Allocator + 'trie> Zipper
 
 impl<'trie, V: Clone + Send + Sync + Unpin + 'trie, A: Allocator + 'trie> ZipperValuesAt<V> for ProductZipper<'_, 'trie, V, A> {
     /// The same as `descend_to(path)` then [`val`](ZipperValues::val), also across factor joints.
-    //The core's own `get_val_at` can't be used: it re-acquires the focus node through the node below it
-    // on the stack, and a secondary factor's root is pushed onto the stack without being that node's
-    // child.  So this walks the nodes from the focus, without moving or copying the core, and enters the
-    // next factor's root wherever the walk stops at a leaf, as `descend_to_existing` does
     fn val_at<K: AsRef<[u8]>>(&self, path: K) -> Option<&V> {
-        let path = path.as_ref();
+        let mut path = path.as_ref();
         if path.is_empty() {
-            return self.val()
+            return self.val();
         }
-        let (focus_node, node_key, _) = self.z.borrow_raw_parts();
-        if node_key.len() > MAX_NODE_KEY_BYTES {
-            return None
-        }
-        //The focus node is walked with `node_key ++ path`.  A node's keys are at most `MAX_NODE_KEY_BYTES`
-        // long, so that many bytes of `path` resolve everything inside the focus node
-        let mut buf = [0u8; 2 * MAX_NODE_KEY_BYTES];
-        let mut key: &[u8] = if node_key.is_empty() {
-            path
-        } else {
-            let take = path.len().min(MAX_NODE_KEY_BYTES);
-            buf[..node_key.len()].copy_from_slice(node_key);
-            buf[node_key.len()..node_key.len() + take].copy_from_slice(&path[..take]);
-            &buf[..node_key.len() + take]
-        };
-        let mut node = focus_node;
-        //`key` is walked from `node`'s root, and `key[lead..]` is a prefix of `path[pos..]`
-        let mut lead = node_key.len();
-        let mut pos = 0;
-        //Where in `path` the walk entered the current factor
-        let mut factor_start = 0;
+        let (mut node, mut node_key, _) = self.z.borrow_raw_parts();
         let mut next_factor = self.factor_paths.len();
         loop {
-            match node.node_get_child(key) {
-                Some((consumed, child)) if consumed >= lead => {
-                    let child_pos = pos + consumed - lead;
-                    if child_pos == path.len() {
-                        //A value at a child's root is held by the parent
-                        return node.node_get_val(&key[..consumed])
-                    }
-                    node = child.as_tagged();
-                    key = &path[child_pos..];
-                    lead = 0;
-                    pos = child_pos;
-                    continue
-                },
-                Some(_) => return None,
-                None => {}
-            }
-            //A value at the end of `path` inside this factor is the answer.  Without one, the walk
-            // may still cross into the next factor at a leaf partway along `key`
-            if pos + key.len() - lead == path.len() {
-                if let Some(val) = node.node_get_val(key) {
-                    return Some(val)
+            match walk_node_val_at::<true, _, _>(node, node_key, path) {
+                NodeWalk::End(val) => return val,
+                NodeWalk::Miss => return None,
+                NodeWalk::Leaf(rem) => {
+                    //If there is a secondary root value, the earlier factor's value takes
+                    // precedence, as in `enroll_next_factor`
+                    let secondary = self.secondaries.get(next_factor)?;
+                    next_factor += 1;
+                    (node, node_key, _) = secondary.borrow_raw_parts();
+                    path = rem;
                 }
             }
-            //`node` holds the end of the longest prefix of `path` that exists
-            let overlap = node.node_key_overlap(key);
-            if overlap < lead {
-                //Same early-out as the core's `descend_to_existing`: nothing exists below a
-                // non-existent focus
-                return None
-            }
-            let end = pos + overlap - lead;
-            if end == path.len() {
-                return None
-            }
-            //Cross into the next factor only from a leaf reached by at least one step in this factor.
-            // At `overlap == 0` the walk ends at `node`'s root, which it entered as a child
-            if end == factor_start || next_factor >= self.secondaries.len() || node_count_branches_recursive(node, &key[..overlap]) != 0 {
-                return None
-            }
-            //If there is a secondary root value, the earlier factor's value takes precedence, as in
-            // `enroll_next_factor`
-            let (secondary_root, _partial_path, _secondary_root_val) = self.secondaries[next_factor].borrow_raw_parts();
-            next_factor += 1;
-            node = secondary_root;
-            key = &path[end..];
-            lead = 0;
-            pos = end;
-            factor_start = end;
         }
     }
 }

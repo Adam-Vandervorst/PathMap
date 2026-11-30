@@ -633,8 +633,7 @@ impl<V: Clone + Send + Sync + Unpin, A: Allocator> ZipperValuesAt<V> for PathMap
         if path.is_empty() {
             return self.root_val();
         }
-        let zipper = self.read_zipper_at_borrowed_path(path);
-        zipper.get_val()
+        node_val_at(self.root()?.as_tagged(), &[], path)
     }
 }
 

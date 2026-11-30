@@ -1519,13 +1519,11 @@ impl <'a, 'path, V: Clone + Send + Sync + Unpin, A: Allocator + 'a> WriteZipperC
     }
     /// See [ZipperValuesAt::val_at]
     pub fn val_at<K: AsRef<[u8]>>(&self, path: K) -> Option<&V> {
-        TrieRefBorrowed::new_with_key_and_path_in(
-            self.focus_parent(),
-            || self.val(),
-            self.key.node_key(),
-            path.as_ref(),
-            self.alloc.clone(),
-        ).get_val()
+        let path = path.as_ref();
+        if path.is_empty() {
+            return self.val();
+        }
+        node_val_at(self.focus_stack.top()?, self.key.node_key(), path)
     }
     /// See [ZipperWriting::get_val_mut]
     pub fn get_val_mut(&mut self) -> Option<&mut V> {
