@@ -56,11 +56,11 @@ that node is there.
 | | bug | # | file |
 |---|---|---|---|
 | 20 | After an empty `graft_masked_branches`, `remove_val(prune=true)` keeps the path | 1 | corpus `remove_val-prune-after-empty-graft-masked.bin` |
-| 21 | After an empty `graft_masked_branches`, `remove_unmasked_branches(prune=true)` at a missing focus one byte below prunes the dangling parent (with `remove_branches(false)` instead of the graft it does not) | 36 | ops |
-| 22 | A `ZipperHead` writer dropped without cleanup leaves a stump; a later `remove` at a non-existent path below prunes it, where an ordinary dangling path survives | 32 | map-morph |
-| 23 | A `ZipperHead` reader at a leaf head root leaves an empty node; afterwards `remove(root)` no longer prunes | 33 | map-morph |
-| 24 | `WriteZipperCore::try_borrow_focus` returns `Some` (the dangling path's empty node) at a missing focus below a dangling path; the read core answers `None` (debug builds assert at `write_zipper.rs:1435`) | 34 | ops |
-| 25 | `TrieRefOwned::new_with_node_and_val_in(None, val)` returns an invalid ref and drops `val`: `TrieRef::from(map)` of a childless map, and every write zipper's `get_trie_ref()` at a childless focus, say not-exists and `val() == None` | 20 | head-owned |
+| 21 | After an empty `graft_masked_branches`, `remove_unmasked_branches(prune=true)` at a missing focus one byte below prunes the dangling parent (with `remove_branches(false)` instead of the graft it does not) **(fixed: `fix/prune-empty-node-stumps`, carried on this branch)** | 36 | ops |
+| 22 | A `ZipperHead` writer dropped without cleanup leaves a stump; a later `remove` at a non-existent path below prunes it, where an ordinary dangling path survives **(fixed: `fix/prune-empty-node-stumps`, carried on this branch)** | 32 | map-morph |
+| 23 | A `ZipperHead` reader at a leaf head root leaves an empty node; afterwards `remove(root)` no longer prunes **(fixed: `fix/prune-empty-node-stumps`, carried on this branch)** | 33 | map-morph |
+| 24 | `WriteZipperCore::try_borrow_focus` returns `Some` (the dangling path's empty node) at a missing focus below a dangling path; the read core answers `None` (debug builds assert at `write_zipper.rs:1435`) **(fixed: `fix/try-borrow-focus-below-dangling`, carried on this branch)** | 34 | ops |
+| 25 | `TrieRefOwned::new_with_node_and_val_in(None, val)` returns an invalid ref and drops `val`: `TrieRef::from(map)` of a childless map, and every write zipper's `get_trie_ref()` at a childless focus, say not-exists and `val() == None` **(fixed: `fix/trie-ref-owned-empty-node`, carried on this branch)** | 20 | head-owned |
 
 ## Wrong answers: other
 

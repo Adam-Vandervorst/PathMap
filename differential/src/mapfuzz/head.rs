@@ -31,11 +31,6 @@ pub const SKIP_HEAD_ROOT_ABSENT: &str = "skip:head-root-absent";
 /// there, and resets the parent.  See lean/findings/map-morph.md.
 pub const SKIP_CLEANUP_OFF_ROOT: &str = "skip:cleanup-off-root";
 
-/// Skip token: `remove_val` / `remove_branches` with `prune` at a writer focus
-/// that does not exist.  The model makes that a no-op; a stump left by a dropped
-/// writer (H4 in lean/findings/map-morph.md) is pruned from below instead.
-pub const SKIP_PRUNE_ABSENT_FOCUS: &str = "skip:prune-absent-focus";
-
 /// Slots per session; `slotCap` in `Head.lean`.
 const SLOTS: usize = 8;
 
@@ -188,7 +183,6 @@ fn session<'t, H: ZipperCreation<'t, u64>>(head: &H, d: &mut Dec, depth: usize, 
                         w.descend_to(&rel);
                         let prune = v % 2 == 1;
                         match sub {
-                            1 | 2 if prune && !w.path_exists() => SKIP_PRUNE_ABSENT_FOCUS.to_string(),
                             0 => format!("s{}", show_val(w.set_val(v).as_ref())),
                             1 => format!("r{}", show_val(w.remove_val(prune).as_ref())),
                             2 => format!("b{}", show_bool(w.remove_branches(prune))),
@@ -290,38 +284,6 @@ fn session<'t, H: ZipperCreation<'t, u64>>(head: &H, d: &mut Dec, depth: usize, 
     Some(out.join(" "))
 }
 
-/// Rebuild `t` from scratch, location by location (`set_val_at` for a value,
-/// `create_path` for a dangling leaf).  The identity on the trie's meaning, so
-/// the model does nothing here.  A session leaves representation behind that
-/// later ops mishandle, each a separate finding in lean/findings/map-morph.md:
-/// a writer dropped without `cleanup_write_zipper` leaves an empty
-/// `CellByteNode` stump that `remove` *below* it prunes
-/// (`head_stump_pruned_by_remove_below`), and a reader opened from a head whose
-/// root is a leaf leaves an empty node there that keeps `remove(root)` from
-/// pruning (`head_reader_empty_node_blocks_prune`).  Left in place, they would
-/// surface in every later op that touches the map.
-fn rebuild(t: &mut PathMap<u64>) {
-    let mut fresh = PathMap::<u64>::new();
-    {
-        let mut z = t.read_zipper();
-        if let Some(v) = z.val() {
-            fresh.set_val_at([], *v);
-        }
-        while z.to_next_step() {
-            match z.val() {
-                Some(v) => {
-                    fresh.set_val_at(z.path(), *v);
-                }
-                None if z.child_count() == 0 => {
-                    fresh.create_path(z.path());
-                }
-                None => {}
-            }
-        }
-    }
-    *t = fresh;
-}
-
 pub fn step(op: usize, d: &mut Dec, st: &mut MapState) -> StepResult {
     Some(match op {
         60 => {
@@ -357,7 +319,6 @@ pub fn step(op: usize, d: &mut Dec, st: &mut MapState) -> StepResult {
                     format!("m2 {res} post={post_r}")
                 }
             };
-            rebuild(&mut t);
             st.maps[i] = t;
             ("head", ret)
         }
