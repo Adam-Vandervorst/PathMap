@@ -135,8 +135,11 @@ must not prune anything (`prune_path` acts only at an existing dangling tip;
 path.  The writer's root is left as an empty `CellByteNode`, which the prune
 treats differently.  Inside a session the same happens through a writer's
 `remove_val(true)` / `remove_branches(true)` at a nonexistent focus below a
-stump a nested writer left; skipped as `skip:prune-absent-focus` (a pruning
-remove at a writer focus that does not exist, a no-op in the model).
+stump a nested writer left.
+
+**Fixed** by `fix/prune-empty-node-stumps` (63e444fb, carried on this branch):
+a pruning remove at a focus that doesn't exist no longer prunes.  The harness's
+`skip:prune-absent-focus` is gone.
 
 ### H5. A reader at a head whose root is a leaf leaves an empty node that blocks pruning
 
@@ -155,10 +158,21 @@ same family as the zipper fuzzer's `remove_val_prune_empty_node` (an empty node
 materialised below a location defeats `remove_val`'s prune), reached through a
 different producer of the empty node.
 
-H4 and H5 are representation leaks that surface in whatever later op touches the
-map, so `head.rs` rebuilds the map from scratch after every session (`rebuild`,
-the identity on meaning; the model does nothing).  The session's own effects
-(every open, write, read and the final contents) are still compared.
+**Fixed** by `fix/prune-empty-node-stumps` (63e444fb, carried on this branch):
+pruning also starts at a valueless link to an empty node.
+
+H4 and H5 are representation leaks that surface in whatever later op touches
+the map.  Until both were fixed, `head.rs` rebuilt the map from scratch after
+every session to keep them out of later ops.  It no longer does: the map goes
+on as the session left it.
+
+Fuzzed without the workaround (2026-11-30, 20000 inputs biased towards op 60
+and the core remove / prune / create ops, `--source map`): without the crate
+fixes, 33 new divergences.  18 are a location the crate pruned and the model
+keeps (H4), 2 a location the crate keeps and the model prunes (H5), and the rest
+the same representation surfacing in later ops (`remove`'s return, `pjoin`,
+`tree_bytes`, an ACT dump).  With the fixes: 0 new.  40000 plain random `map`
+inputs: 1 new without the fixes, 0 with.
 
 ## Open questions
 

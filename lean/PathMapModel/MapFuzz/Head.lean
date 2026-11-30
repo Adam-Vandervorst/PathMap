@@ -75,12 +75,11 @@ still live at the end are dropped in slot order.
   zipper, is skipped as `skip:unchecked-conflict`.  `into_read_zipper` on an
   unchecked writer panics in release (it unwraps the absent tracker) and is
   skipped as `skip:unchecked-into-read`; see lean/findings/map-morph.md.
-* After the session the Rust side rebuilds the map from scratch, location by
-  location (`rebuild`, the identity on meaning, so nothing here): a session
-  leaves representation behind (an empty `CellByteNode` stump from a writer
-  dropped without cleanup; an empty node under a leaf a reader was opened at)
-  that later `remove`s mishandle (lean/findings/map-morph.md), which would
-  otherwise surface in every later op.
+* A session leaves representation behind (an empty `CellByteNode` stump from a
+  writer dropped without cleanup; an empty node under a leaf a reader was
+  opened at).  The map goes on as the session left it, so every later op,
+  pruning removes included, runs on that representation (H4 and H5 in
+  lean/findings/map-morph.md, both fixed in the crate).
 * A nested session runs on writer `k`'s `zipper_head()`, whose root is that
   writer's focus (`b ++ p ++ rel` of its last write step, or its root after a
   read); it has its own tracker.
@@ -117,7 +116,6 @@ def skipUncheckedConflict : String := "skip:unchecked-conflict"
 def skipUncheckedIntoRead : String := "skip:unchecked-into-read"
 def skipHeadRootAbsent : String := "skip:head-root-absent"
 def skipCleanupOffRoot : String := "skip:cleanup-off-root"
-def skipPruneAbsentFocus : String := "skip:prune-absent-focus"
 
 /-- The slot a step names: byte `k` picks among the live slots (live writers,
 for a writer-only step) in slot order; with none, slot 0, which the step then
@@ -214,12 +212,6 @@ def runStep (nest : Option Nest) (h : HS) (d : Dec) : Option (String × HS × De
           if !s.writer then some ("-", h, d) else
           let z := wzOf h s rel
           let prune := v.toNat % 2 == 1
-          -- `skip:prune-absent-focus`: a pruning remove at a focus that does not
-          -- exist is a no-op here, but prunes a stump left by a dropped writer
-          -- (H4, lean/findings/map-morph.md).
-          if prune && (sub == 1 || sub == 2) && !z.pathExists then
-            some (skipPruneAbsentFocus, { h with slots := h.slots.set k (some { s with focus := rel }) }, d)
-          else
           let (r, z) := match sub with
             | 0 => let (o, z) := z.setVal v; ("s" ++ showVal o, z)
             | 1 => let (o, z) := z.removeVal prune; ("r" ++ showVal o, z)
