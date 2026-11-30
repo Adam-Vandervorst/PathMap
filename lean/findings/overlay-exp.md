@@ -54,7 +54,9 @@ method (there is none).  Caps: valCount true, everything else false.
 
 ### 1. `OverlayZipper::ascend_until` / `ascend_until_branch` stop only where a *source* stops
 
-KNOWN key `["src:overlay", "ascend_until"]`, note `[overlay_ascend_until_union_branch]`.
+**Fixed** by `fix/overlay-zipper-until-moves` (4207ea65, carried on this branch): both now climb
+a byte at a time and stop where the overlay branches or has a value.  The KNOWN entry
+(`[overlay_ascend_until_union_branch]`) is gone.
 Corpus: `lean/corpus/overlay-ascend_until-misses-union-branch.bin` (`--source overlay`),
 `lean/corpus/overlay-filter-ascend_until-stops-at-filtered-value.bin` (`--source overlay-filter`).
 
@@ -85,7 +87,9 @@ mapping"); `ascend_until` was not touched there.
 
 ### 2. `OverlayZipper::descend_until` stops at a source value the mapping filtered out
 
-KNOWN key `["src:overlay-filter", "descend_until"]`, note `[overlay_descend_until_filtered_value]`.
+**Fixed** by `fix/overlay-zipper-until-moves` (4207ea65, carried on this branch): the descent
+carries on from a stop where the overlay has one child and no value.  The KNOWN entry
+(`[overlay_descend_until_filtered_value]`) is gone.
 Corpus: `lean/corpus/overlay-filter-descend_until-stops-at-filtered-value.bin`.
 
 `descend_until_observed` drives each source's `descend_until_max_bytes_observed`, which stops at
@@ -113,6 +117,15 @@ overlay's `ascend_until`, `ascend_until_branch` and `descend_until_observed` by 
 byte-at-a-time versions over the overlay's own `is_val`/`child_count`, 20 000 inputs on each of
 `overlay` and `overlay-filter` (seed 2) agreed with the model with zero divergences and zero known
 hits.
+
+**Fuzzed without the KNOWN entries (2026-11-30, 20000 inputs per source, `--strict`, each
+divergence re-run through `classify`).**  Without the fixes: on `overlay`, 77 unclaimed
+`ascend_until(_branch)` divergences; on `overlay-filter`, 215 `ascend_until(_branch)` and 32
+`descend_until(_observed, _max_bytes)`.  With them: none, on either source.  Only the write-side
+`trie_ref_owned_empty_node` and `wz_try_borrow_focus_below_dangling` remain, the same counts as on
+every other source.  `empty` / `empty-new` likewise: without the fix, 2805 / 1826 `to_next_val`
+divergences (claimed by the generic `[to_next_val_after_step]` entry, which matches any source)
+and 1344 `witness_next_val`; with it, none.
 
 ## Not reachable: `FullZipper`, `NullZipper` (map ops 70–79)
 
