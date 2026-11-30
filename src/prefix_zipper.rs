@@ -3,7 +3,7 @@ use fast_slice_utils::{find_prefix_overlap, starts_with};
 use crate::alloc::Allocator;
 use crate::utils::ByteMask;
 use crate::PathMap;
-use crate::trie_node::TaggedNodeRef;
+use crate::trie_node::{AbstractNodeRef, TaggedNodeRef};
 use crate::zipper::*;
 
 #[derive(Clone)]
@@ -225,6 +225,43 @@ impl<'prefix, Z>  PrefixZipper<'prefix, Z> {
             PrefixPos::Prefix { valid } => Some( &self.prefix[self.origin_depth + valid..] ),
             PrefixPos::PrefixOff { valid: _, invalid: _ } => None,
             PrefixPos::Source => Some(&[]),
+        }
+    }
+}
+
+impl<'prefix, Z> PrefixZipper<'prefix, Z> {
+    /// Builds the subtrie at the location `stem.len()` bytes above the source's root along the
+    /// prefix: the `stem` path, then the source's `subtrie`, with the source's root value at the
+    /// end of `stem`
+    ///
+    /// The chain along `stem` exists whenever the source's root does, even with nothing below it,
+    /// so it is created as a dangling path in that case.  Returns an empty map if the source's root
+    /// does not exist.
+    fn stem_map<V: Clone + Send + Sync + Unpin, A: Allocator>(&self, stem: &[u8], subtrie: PathMap<V, A>) -> PathMap<V, A>
+        where Z: ZipperSubtries<V, A>
+    {
+        debug_assert!(!stem.is_empty());
+        let mut map = PathMap::new_in(self.source.alloc());
+        if self.source.path_exists() {
+            let mut wz = map.write_zipper_at_path(stem);
+            wz.graft_map(subtrie);
+            //The source's root value is strictly below the stem's root, so it is part of the
+            // subtrie regardless of whether `graft_map` carries root values
+            if let Some(val) = self.source.val() {
+                wz.set_val(val.clone());
+            }
+            wz.create_path();
+        }
+        map
+    }
+
+    /// The [TrieRef] counterpart of [Self::stem_map]
+    fn stem_trie_ref<'a, V: Clone + Send + Sync + Unpin, A: Allocator + 'a>(&self, stem: &[u8], subtrie: Option<PathMap<V, A>>) -> TrieRef<'a, V, A>
+        where Z: ZipperSubtries<V, A>
+    {
+        match subtrie {
+            Some(subtrie) if self.source.path_exists() => TrieRef::from(self.stem_map(stem, subtrie)),
+            _ => TrieRefOwned::new_invalid_in(self.source.alloc()).into(),
         }
     }
 }
@@ -712,39 +749,20 @@ impl<'prefix, V: Clone + Send + Sync + Unpin, Z, A: Allocator> ZipperSubtries<V,
         if !self.native_subtries() {
             return None
         }
-        let leaf_map = self.source.try_make_map();
         match self.prefix_path_below_focus() {
-            Some(prefix_path) => {
-                if prefix_path.len() > 0 {
-                    let mut new_map = PathMap::new_in(self.source.alloc());
-                    let mut wz = new_map.write_zipper_at_path(prefix_path);
-                    let leaf_map = match leaf_map {
-                        Some(map) => map,
-                        None => PathMap::new_in(self.source.alloc())
-                    };
-                    wz.graft_map(leaf_map);
-                    Some(new_map)
-                } else {
-                    leaf_map
-                }
-            },
-            None => {
-                leaf_map
-            }
+            Some([]) => self.source.try_make_map(),
+            Some(stem) => Some(self.stem_map(stem, self.source.try_make_map()?)),
+            None => Some(PathMap::new_in(self.source.alloc())),
         }
     }
     fn trie_ref(&self) -> Option<TrieRef<'_, V, A>> {
         if !self.native_subtries() {
             return None
         }
-        if let Some(prefix_path) = self.prefix_path_below_focus() {
-            if prefix_path.len() > 0 {
-                return self.try_make_map().map(|temp_map| TrieRef::from(temp_map))
-            } else {
-                return self.source.trie_ref()
-            }
-        } else {
-            Some(TrieRefOwned::new_invalid_in(self.source.alloc()).into())
+        match self.prefix_path_below_focus() {
+            Some([]) => self.source.trie_ref(),
+            Some(stem) => Some(self.stem_trie_ref(stem, self.source.try_make_map())),
+            None => Some(TrieRefOwned::new_invalid_in(self.source.alloc()).into()),
         }
     }
     fn alloc(&self) -> A { self.source.alloc() }
@@ -755,43 +773,64 @@ impl<'prefix, V: Clone + Send + Sync + Unpin, Z, A: Allocator> ZipperInfallibleS
         Z: ZipperInfallibleSubtries<V, A> + ZipperSubtries<V, A>
 {
     fn make_map(&self) -> PathMap<V, A> {
-        let leaf_map = self.source.make_map();
         match self.prefix_path_below_focus() {
-            Some(prefix_path) => {
-                if prefix_path.len() > 0 {
-                    let mut new_map = PathMap::new_in(leaf_map.alloc.clone());
-                    let mut wz = new_map.write_zipper_at_path(prefix_path);
-                    wz.graft_map(leaf_map);
-                    new_map
-                } else {
-                    leaf_map
-                }
-            },
-            None => {
-                leaf_map
-            }
+            Some([]) => self.source.make_map(),
+            Some(stem) => self.stem_map(stem, self.source.make_map()),
+            None => PathMap::new_in(self.source.alloc()),
         }
     }
     fn get_trie_ref(&self) -> TrieRef<'_, V, A> {
-        if let Some(prefix_path) = self.prefix_path_below_focus() {
-            if prefix_path.len() > 0 {
-                let temp_map = self.make_map();
-                return TrieRef::from(temp_map)
-            } else {
-                return self.source.get_trie_ref()
-            }
+        match self.prefix_path_below_focus() {
+            Some([]) => self.source.get_trie_ref(),
+            Some(stem) => self.stem_trie_ref(stem, Some(self.source.make_map())),
+            None => TrieRefOwned::new_invalid_in(self.source.alloc()).into(),
+        }
+    }
+    fn get_focus(&self) -> OpaqueAbstractNodeRef<'_, V, A> {
+        self.get_focus_at([])
+    }
+    fn get_focus_at<K: AsRef<[u8]>>(&self, path: K) -> OpaqueAbstractNodeRef<'_, V, A> {
+        let path = path.as_ref();
+        let Some(rest_prefix) = self.prefix_path_below_focus() else {
+            return OpaqueAbstractNodeRef(AbstractNodeRef::None)
+        };
+        if let Some(source_path) = path.strip_prefix(rest_prefix) {
+            //The location is the source's root or below it
+            self.source.get_focus_at(source_path)
+        } else if rest_prefix.starts_with(path) {
+            //The location is on the prefix, strictly above the source's root
+            let stem = self.stem_map(&rest_prefix[path.len()..], self.source.make_map());
+            OpaqueAbstractNodeRef(stem.into_root().0.map_or(AbstractNodeRef::None, AbstractNodeRef::OwnedRc))
+        } else {
+            OpaqueAbstractNodeRef(AbstractNodeRef::None)
+        }
+    }
+    fn try_borrow_focus(&self) -> Option<OpaqueTrieNodeRef<'_, V, A>> {
+        //The nodes along the prefix are not stored anywhere, so there is nothing to borrow
+        match self.position {
+            PrefixPos::Source => self.source.try_borrow_focus(),
+            _ => None,
+        }
+    }
+}
+
+impl<'prefix, 'a, V: Clone + Send + Sync + Unpin + 'a, Z, A: Allocator + 'a> ZipperReadOnlySubtries<'a, V, A> for PrefixZipper<'prefix, Z> where Z: ZipperReadOnlySubtries<'a, V, A>, Self: zipper_priv::ZipperReadOnlyPriv<'a, V, A> + ZipperSubtries<V, A> {
+    //A location on the prefix has no counterpart in the source, so the source's own `TrieRefT` can't
+    // express it.  It is built as an owned trie instead, as in `get_trie_ref`
+    type TrieRefT = TrieRef<'a, V, A>;
+    fn trie_ref_at_path<K: AsRef<[u8]>>(&self, path: K) -> Self::TrieRefT {
+        let path = path.as_ref();
+        let Some(rest_prefix) = self.prefix_path_below_focus() else {
+            return TrieRefOwned::new_invalid_in(self.source.alloc()).into()
+        };
+        if let Some(source_path) = path.strip_prefix(rest_prefix) {
+            self.source.trie_ref_at_path(source_path).into()
+        } else if rest_prefix.starts_with(path) {
+            self.stem_trie_ref(&rest_prefix[path.len()..], self.source.try_make_map())
         } else {
             TrieRefOwned::new_invalid_in(self.source.alloc()).into()
         }
     }
-    fn get_focus(&self) -> OpaqueAbstractNodeRef<'_, V, A> { self.source.get_focus() }
-    fn get_focus_at<K: AsRef<[u8]>>(&self, path: K) -> OpaqueAbstractNodeRef<'_, V, A> { self.source.get_focus_at(path) }
-    fn try_borrow_focus(&self) -> Option<OpaqueTrieNodeRef<'_, V, A>> { self.source.try_borrow_focus() }
-}
-
-impl<'prefix, 'a, V: Clone + Send + Sync + 'a, Z, A: Allocator + 'a> ZipperReadOnlySubtries<'a, V, A> for PrefixZipper<'prefix, Z> where Z: ZipperReadOnlySubtries<'a, V, A>, Self: zipper_priv::ZipperReadOnlyPriv<'a, V, A> + ZipperSubtries<V, A> {
-    type TrieRefT = <Z as ZipperReadOnlySubtries<'a, V, A>>::TrieRefT;
-    fn trie_ref_at_path<K: AsRef<[u8]>>(&self, path: K) -> Self::TrieRefT { self.source.trie_ref_at_path(path) }
 }
 
 crate::zipper::impl_zipper_debug!(
@@ -1216,5 +1255,73 @@ mod tests {
         nested.reset();
         assert_eq!(nested.origin_path(), &[5u8]);
         assert_eq!(nested.get_val(), Some(&1));
+    }
+
+    fn dump(map: &PathMap<u64>) -> Vec<(Vec<u8>, Option<u64>)> {
+        let mut z = map.read_zipper();
+        let mut out = vec![];
+        while z.to_next_step() {
+            out.push((z.path().to_vec(), z.get_val().cloned()));
+        }
+        out
+    }
+
+    /// Subtries taken on the prefix are "the rest of the prefix, then the source", with the source's
+    /// root value at the end of the prefix; off the prefix there is nothing
+    #[test]
+    fn prefix_zipper_subtries_from_the_prefix() {
+        use crate::utils::ByteMask;
+        use crate::zipper::*;
+        let src: PathMap<u64> = [(&[][..], 5u64), (&[7u8][..], 1)].into_iter().collect();
+        let view = vec![(vec![1], None), (vec![1, 2], Some(5)), (vec![1, 2, 7], Some(1))];
+        let mut pz = PrefixZipper::new(&[1u8, 2][..], src.read_zipper());
+
+        assert_eq!(dump(&pz.make_map()), view);
+        assert_eq!(dump(&pz.try_make_map().unwrap()), view);
+        assert_eq!(dump(&pz.get_trie_ref().make_map()), view);
+        let mut dst = PathMap::<u64>::new();
+        dst.write_zipper().graft(&pz);
+        assert_eq!(dump(&dst), view);
+        let mut dst = PathMap::<u64>::new();
+        dst.write_zipper().join_into(&pz);
+        assert_eq!(dump(&dst), view);
+        //`get_focus_at` on the prefix, and at the source's root
+        let mut dst = PathMap::<u64>::new();
+        dst.write_zipper().graft_src_at(&pz, &[1u8]);
+        assert_eq!(dump(&dst), vec![(vec![2], Some(5)), (vec![2, 7], Some(1))]);
+        let mut dst = PathMap::<u64>::new();
+        dst.write_zipper().graft_src_at(&pz, &[1u8, 2]);
+        assert_eq!(dump(&dst), vec![(vec![7], Some(1))]);
+
+        let t = pz.trie_ref_at_path(&[1u8]);
+        assert!(t.path_exists());
+        assert_eq!(t.val(), None);
+        assert_eq!(t.child_mask(), ByteMask::from(2));
+        assert_eq!(pz.trie_ref_at_path(&[1u8, 2]).val(), Some(&5));
+        assert_eq!(pz.trie_ref_at_path(&[1u8, 2, 7]).val(), Some(&1));
+        assert!(!pz.trie_ref_at_path(&[1u8, 3]).path_exists());
+        assert!(!pz.trie_ref_at_path(&[7u8]).path_exists());
+        //There is no stored node to borrow on the prefix
+        assert!(pz.try_borrow_focus().is_none());
+
+        //Off the prefix
+        pz.descend_to_byte(0);
+        assert!(dump(&pz.make_map()).is_empty());
+        assert!(!pz.get_trie_ref().path_exists());
+        assert!(!pz.trie_ref_at_path(&[]).path_exists());
+        let mut dst: PathMap<u64> = [(&[3u8][..], 3u64)].into_iter().collect();
+        dst.write_zipper().graft(&pz);
+        assert!(dump(&dst).is_empty());
+
+        //Over an empty source the prefix exists, as a dangling path
+        let empty = PathMap::<u64>::new();
+        let pz = PrefixZipper::new(&[2u8, 3][..], empty.read_zipper());
+        assert!(pz.path_exists());
+        let stem = vec![(vec![2], None), (vec![2, 3], None)];
+        assert_eq!(dump(&pz.make_map()), stem);
+        let mut dst = PathMap::<u64>::new();
+        dst.write_zipper().graft(&pz);
+        assert_eq!(dump(&dst), stem);
+        assert!(pz.trie_ref_at_path(&[2u8, 3]).path_exists());
     }
 }
