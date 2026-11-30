@@ -93,6 +93,10 @@ assert!(wz.try_borrow_focus().is_none());    // release: Some; debug: assertion 
 
 ### O2. `PrefixZipper::get_focus_at` / `try_borrow_focus` ignore the prefix
 
+**Fixed** by `fix/prefix-zipper-view` (b1f9cd98): `try_borrow_focus` is `None`
+everywhere on and off the prefix, `get_focus_at` accounts for it; the KNOWN
+entry `[ops: prefix_focus_ignores_prefix]` is gone.
+
 `src/prefix_zipper.rs:788-789` forward straight to the source zipper, the same
 defect as `trie_ref_at_path` (prefix P6, findings index #17).  Inside the
 prefix `get_focus_at` returns the source's node (a different subtrie) or

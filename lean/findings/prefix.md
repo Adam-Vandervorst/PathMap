@@ -65,7 +65,13 @@ use pathmap::{PathMap, zipper::*};
 fn paths(m: &PathMap<u64>) -> Vec<Vec<u8>> { let mut z = m.read_zipper(); let mut v = vec![]; while z.to_next_step() { v.push(z.path().to_vec()); } v }
 ```
 
-## Bug P1: merges from inside the prefix read the source's root node (skipped)
+## Bug P1: merges from inside the prefix read the source's root node
+
+**Fixed** by `fix/prefix-zipper-view` (b1f9cd98, carried on this branch): on the
+prefix, `get_focus`/`get_focus_at` build the rest of the prefix (dangling when the
+source's trie is empty, with the source's root value at its end) over the source's
+nodes; off it they answer no node.  The merge veto (`merge_at` / `prefixMergeAt`)
+is gone, so merges from the stem are checked now.
 
 `ZipperInfallibleSubtries::get_focus` / `get_focus_at` / `try_borrow_focus`
 delegate to the source zipper, which sits at its own root while the focus is in
@@ -94,6 +100,8 @@ chain exists — same root cause as P5.  Remove the veto once 1e95979 is merged.
 
 ## Bug P2: `descend_until` crosses a valued seam
 
+**Fixed** by `fix/prefix-zipper-view` (ff7db5a7, carried on this branch).
+
 `descend_until_observed` consumes the rest of the prefix and then always lets the
 source continue, even when the source root (the location at `P`) carries a value
 or branches.  `descend_until_max_bytes` inherits it.  The spec ("descends until
@@ -109,6 +117,12 @@ Corpus: `lean/corpus/prefix-descend_until-crosses-seam-value.bin` (`--source pre
 Fix: after `consume_prefix`, return `true` if `source.is_val() || source.child_count() != 1`.
 
 ## Bug P3: no sibling one byte off the prefix
+
+**Fixed** by `fix/prefix-zipper-view` (ff7db5a7, carried on this branch).  The
+same commit fixes `to_next_k_path` from a focus off the prefix, which gave up
+(ascended `k`, `false`) where the prefix sorts after the focus and the next
+location at that depth is on it (found by the crate-side randomized check, not
+by this fuzzer).
 
 `to_next_sibling_byte` / `to_prev_sibling_byte` return `None` unless the focus is
 in the source.  At a missing focus one byte off the prefix (`PrefixOff{invalid:1}`)
@@ -129,6 +143,8 @@ source at its root — sibling moves correctly return `None`; checked.)
 
 ## Bug P4: `val_count` off the prefix
 
+**Fixed** by `fix/prefix-zipper-view` (ff7db5a7, carried on this branch).
+
 `val_count` returns `source.val_count()` in every position; off the prefix the
 source is at its root, so a missing focus reports the source's whole count.
 
@@ -145,6 +161,8 @@ Corpus: `lean/corpus/prefix-val_count-off-prefix.bin`.  The most frequent class
 until the `READ-SIDE` tag existed.
 
 ## Bug P5: `make_map` off the prefix, and over an empty source
+
+**Fixed** by `fix/prefix-zipper-view` (b1f9cd98, carried on this branch).
 
 * Off the prefix (`prefix_path_below_focus() == None`), `make_map` /
   `try_make_map` return the source's whole map; want an empty map.
@@ -164,6 +182,9 @@ Corpus: `prefix-make_map-off-prefix.bin`, `prefix-make_map-drops-empty-stem.bin`
 often the dangling path root1 alone.
 
 ## Bug P6: `trie_ref_at_path` ignores the prefix
+
+**Fixed** by `fix/prefix-zipper-view` (b1f9cd98, carried on this branch):
+`TrieRefT` is now `TrieRef`, owned for a location on the prefix.
 
 `ZipperReadOnlySubtries::trie_ref_at_path(p)` is `source.trie_ref_at_path(p)`:
 inside the prefix it does not strip the remaining prefix bytes from `p` (so it
@@ -257,3 +278,11 @@ divergences, ~80% agree outright, known hits: P4 9360, `trie_ref_owned_empty_nod
 118, W1 27, `join_into_empty_dst` 22.  `--source empty` 5 x 20k = 100k, 0 new,
 E1 21395, `trie_ref_owned_empty_node` 3143.  `native`, `map`, `tracker` 5k each:
 0 new.
+
+With `fix/prefix-zipper-view` carried, the merge veto and every `src:prefix`
+KNOWN entry removed (`--source prefix`, 20k inputs, seed 93): without the fixes
+1077 unclaimed divergences, and generic entries claim another 5274 (among them
+`meet_keeps_dangling` 1780, `join_into_empty_dst` 817, `graft_child_maps` 726,
+`subtract_drops_value` 519); with them 0 new, the remaining 1114 known hits being
+write-side bugs fixed elsewhere or unrelated (`trie_ref_owned_empty_node`,
+`wz_try_borrow_focus_below_dangling`, finding 8, `join_into_empty_dst`, W1).
