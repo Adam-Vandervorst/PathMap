@@ -2630,6 +2630,125 @@ fn traverse_physical_children_internal<Ctx, NodeF, FoldF, V, A>(node: TaggedNode
     node_f(node, ctx)
 }
 
+/// Result of walking a single trie from `(node, node_key)` along a non-empty `path`.
+pub(crate) enum NodeWalk<'a, 'p, V> {
+    /// Reached the exact end of `path` inside this trie; carries the value if present.
+    End(Option<&'a V>),
+    /// Stopped at a leaf after advancing at least 1 byte along `path`; carries the remaining suffix.
+    Leaf(&'p [u8]),
+    /// Diverged before the end of `path`, or could not advance from the starting point.
+    Miss,
+}
+
+/// Walks a non-empty `path` from `(node, node_key)` inside a single trie.
+///
+/// When `FIND_LEAF` is `false`, `NodeWalk::Leaf` is never returned (returns `NodeWalk::Miss`
+/// instead), skipping `node_key_overlap` and `count_branches` work for single-trie `val_at`.
+#[inline]
+pub(crate) fn walk_node_val_at<'a, 'p, const FIND_LEAF: bool, V: Clone + Send + Sync, A: Allocator>(
+    mut node: TaggedNodeRef<'a, V, A>,
+    mut node_key: &[u8],
+    mut path: &'p [u8],
+) -> NodeWalk<'a, 'p, V> {
+    debug_assert!(!path.is_empty());
+    let mut moved = false;
+
+    while !node_key.is_empty() {
+        let mut buf = [0u8; MAX_NODE_KEY_BYTES];
+        let (combined, take) = if node_key.len() >= MAX_NODE_KEY_BYTES {
+            (&node_key[..MAX_NODE_KEY_BYTES], 0)
+        } else {
+            let take = path.len().min(MAX_NODE_KEY_BYTES - node_key.len());
+            buf[..node_key.len()].copy_from_slice(node_key);
+            buf[node_key.len()..node_key.len() + take].copy_from_slice(&path[..take]);
+            (&buf[..node_key.len() + take], take)
+        };
+
+        match node.node_get_child(combined) {
+            Some((consumed, child)) if consumed < node_key.len() => {
+                //A child materialized inside `node_key` (e.g. via `create_path` on a WriteZipper)
+                node = child.as_tagged();
+                node_key = &node_key[consumed..];
+            }
+            Some((consumed, child)) => {
+                let step = consumed - node_key.len();
+                if step == path.len() {
+                    //A value at a child's root is held by the parent
+                    return NodeWalk::End(node.node_get_val(&combined[..consumed]));
+                }
+                node = child.as_tagged();
+                path = &path[step..];
+                moved = step > 0;
+                break;
+            }
+            None => {
+                if node_key.len() > MAX_NODE_KEY_BYTES {
+                    return NodeWalk::Miss;
+                }
+                if take == path.len() {
+                    if let Some(val) = node.node_get_val(combined) {
+                        return NodeWalk::End(Some(val));
+                    }
+                }
+                if !FIND_LEAF {
+                    return NodeWalk::Miss;
+                }
+                let overlap = node.node_key_overlap(combined);
+                if overlap <= node_key.len() {
+                    return NodeWalk::Miss;
+                }
+                let step = overlap - node_key.len();
+                if step == path.len() {
+                    return NodeWalk::End(None);
+                }
+                return if node.count_branches(&combined[..overlap]) == 0 {
+                    NodeWalk::Leaf(&path[step..])
+                } else {
+                    NodeWalk::Miss
+                };
+            }
+        }
+    }
+
+    while let Some((consumed, child)) = node.node_get_child(path) {
+        if consumed == path.len() {
+            //A value at a child's root is held by the parent
+            return NodeWalk::End(node.node_get_val(path));
+        }
+        node = child.as_tagged();
+        path = &path[consumed..];
+        moved = true;
+    }
+
+    if let Some(val) = node.node_get_val(path) {
+        return NodeWalk::End(Some(val));
+    }
+    if !FIND_LEAF {
+        return NodeWalk::Miss;
+    }
+    let overlap = node.node_key_overlap(path);
+    if overlap == path.len() {
+        NodeWalk::End(None)
+    } else if (moved || overlap > 0) && node.count_branches(&path[..overlap]) == 0 {
+        NodeWalk::Leaf(&path[overlap..])
+    } else {
+        NodeWalk::Miss
+    }
+}
+
+/// Convenience wrapper around [`walk_node_val_at`] for single-trie `val_at` lookups.
+#[inline]
+pub(crate) fn node_val_at<'a, V: Clone + Send + Sync, A: Allocator>(
+    node: TaggedNodeRef<'a, V, A>,
+    node_key: &[u8],
+    path: &[u8],
+) -> Option<&'a V> {
+    match walk_node_val_at::<false, _, _>(node, node_key, path) {
+        NodeWalk::End(val) => val,
+        NodeWalk::Leaf(_) | NodeWalk::Miss => None,
+    }
+}
+
 /// Internal function to walk a mut TrieNodeODRc<V> ref along a path
 ///
 /// If `stop_early` is `true`, this function will return the parent node of the path and will never return

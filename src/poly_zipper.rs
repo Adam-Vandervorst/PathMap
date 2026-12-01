@@ -162,8 +162,10 @@ mod tests {
 
     // ======================================================================================
     // Cocktail of recursive zipper madness
+    //No `ZipperValuesAt`: `DependentProductZipperG::val_at` needs factor zippers whose values outlive
+    // them (`ZipperReadOnlyValues`), which `ReadZipperOwned`, and so `ExprFactor`, is not
     #[derive(PolyZipperExplicit)]
-    #[poly_zipper_explicit(traits(Zipper, ZipperValues, ZipperValuesAt, ZipperMoving, ZipperPath, ZipperIteration))]
+    #[poly_zipper_explicit(traits(Zipper, ZipperValues, ZipperMoving, ZipperPath, ZipperIteration))]
     pub enum ExprFactor<'trie, V: Clone + Send + Sync + Unpin + 'static = ()> {
         Specific(ReadZipperOwned<V>),
         Generic(PrefixZipper<'trie,
@@ -177,15 +179,6 @@ mod tests {
     }
 
     crate::zipper::zipper_moving_tests::zipper_moving_tests!(recursive_zipper_madness,
-        |keys: &[&[u8]]| {
-            keys.iter().map(|k| (k, ())).collect::<PathMap<()>>()
-        },
-        |btm: &mut PathMap<()>, path: &[u8]| -> _ {
-            ExprFactor::Specific(btm.clone().into_read_zipper(path))
-        }
-    );
-
-    crate::zipper::zipper_moving_tests::zipper_val_at_tests!(recursive_zipper_madness,
         |keys: &[&[u8]]| {
             keys.iter().map(|k| (k, ())).collect::<PathMap<()>>()
         },

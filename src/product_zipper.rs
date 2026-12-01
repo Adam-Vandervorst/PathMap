@@ -327,8 +327,28 @@ impl<'trie, V: Clone + Send + Sync + Unpin + 'trie, A: Allocator + 'trie> Zipper
 }
 
 impl<'trie, V: Clone + Send + Sync + Unpin + 'trie, A: Allocator + 'trie> ZipperValuesAt<V> for ProductZipper<'_, 'trie, V, A> {
+    /// The same as `descend_to(path)` then [`val`](ZipperValues::val), also across factor joints.
     fn val_at<K: AsRef<[u8]>>(&self, path: K) -> Option<&V> {
-        unsafe{ self.z.get_val_at(path) }
+        let mut path = path.as_ref();
+        if path.is_empty() {
+            return self.val();
+        }
+        let (mut node, mut node_key, _) = self.z.borrow_raw_parts();
+        let mut next_factor = self.factor_paths.len();
+        loop {
+            match walk_node_val_at::<true, _, _>(node, node_key, path) {
+                NodeWalk::End(val) => return val,
+                NodeWalk::Miss => return None,
+                NodeWalk::Leaf(rem) => {
+                    //If there is a secondary root value, the earlier factor's value takes
+                    // precedence, as in `enroll_next_factor`
+                    let secondary = self.secondaries.get(next_factor)?;
+                    next_factor += 1;
+                    (node, node_key, _) = secondary.borrow_raw_parts();
+                    path = rem;
+                }
+            }
+        }
     }
 }
 
@@ -601,18 +621,107 @@ impl<'trie, PrimaryZ, SecondaryZ, V> ZipperValues<V>
     }
 }
 
+/// Where `descend_to(path)` would end, as `(factor, path)`: the factor whose value the focus there
+/// shows (`None` for the primary) and the path from that factor zipper's current position.  `None`
+/// if `path` does not exist.  Internal to the `val_at` impls of [ProductZipperG].
+type ValAtTarget<'p> = Option<(Option<usize>, &'p [u8])>;
+
+impl<'trie, PrimaryZ, SecondaryZ, V> ProductZipperG<'trie, PrimaryZ, SecondaryZ, V>
+    where
+        V: Clone + Send + Sync,
+        PrimaryZ: ZipperMoving + ZipperForking<V>,
+        SecondaryZ: ZipperMoving + ZipperForking<V>,
+{
+    /// Internal.  Replays `descend_to_existing` along `path` on zippers forked from the factors,
+    /// leaving the factors themselves alone, and says which factor holds the location it ends at
+    ///
+    /// The factor whose zipper is at the focus is `factor_idx(false)` (a factor entered at the focus
+    /// sits at its root); every factor after it is at its root.  As in `descend_to_existing`, the walk
+    /// enters the next factor wherever it stands on a leaf, and a location's value is the one of the
+    /// factor it was reached in, not of a factor entered there.
+    fn val_at_target<'p>(&self, path: &'p [u8]) -> ValAtTarget<'p> {
+        let mut factor = self.factor_idx(false);
+        let mut entered = self.factor_paths.len();
+        //A fork is `None` where the zipper's focus doesn't exist, so nothing below it does either
+        let fork = |factor: Option<usize>| match factor {
+            Some(idx) => self.secondary[idx].fork_read_zipper().map(Probe::Secondary),
+            None => self.primary.fork_read_zipper().map(Probe::Primary),
+        };
+        let mut probe = fork(factor)?;
+        //Where in `path` the current factor's zipper stood when the walk took it up
+        let mut factor_start = 0;
+        //The factor that consumed the last byte, and where it started
+        let mut last = (factor, 0);
+        let mut pos = 0;
+        while pos < path.len() {
+            if entered < self.secondary.len() && probe.child_count() == 0 && probe.path_exists() {
+                factor = Some(entered);
+                entered += 1;
+                factor_start = pos;
+                probe = fork(factor)?;
+            }
+            let good = probe.descend_to_existing(&path[pos..]);
+            if good == 0 {
+                //`descend_to` then enters at most one more factor, and takes the rest of the path
+                // into that factor's zipper whether it exists there or not (an empty factor is
+                // only passed through this way).  The factor's own `val_at` says what is there
+                if entered < self.secondary.len() && probe.child_count() == 0 && probe.path_exists() {
+                    factor = Some(entered);
+                    factor_start = pos;
+                }
+                return Some((factor, &path[factor_start..]))
+            }
+            pos += good;
+            last = (factor, factor_start);
+        }
+        Some((last.0, &path[last.1..]))
+    }
+}
+
+/// A read zipper forked from the primary or from a secondary factor, for
+/// [ProductZipperG::val_at_target]
+enum Probe<P, S> {
+    Primary(P),
+    Secondary(S),
+}
+
+impl<P: ZipperMoving, S: ZipperMoving> Probe<P, S> {
+    fn child_count(&self) -> usize {
+        match self { Self::Primary(z) => z.child_count(), Self::Secondary(z) => z.child_count() }
+    }
+    fn path_exists(&self) -> bool {
+        match self { Self::Primary(z) => z.path_exists(), Self::Secondary(z) => z.path_exists() }
+    }
+    fn descend_to_existing(&mut self, path: &[u8]) -> usize {
+        match self { Self::Primary(z) => z.descend_to_existing(path), Self::Secondary(z) => z.descend_to_existing(path) }
+    }
+}
+
 impl<'trie, PrimaryZ, SecondaryZ, V> ZipperValuesAt<V>
     for ProductZipperG<'trie, PrimaryZ, SecondaryZ, V>
     where
         V: Clone + Send + Sync,
-        PrimaryZ: ZipperMoving + ZipperPath + ZipperValuesAt<V>,
-        SecondaryZ: ZipperMoving + ZipperPath + ZipperValuesAt<V>,
+        PrimaryZ: ZipperMoving + ZipperPath + ZipperValuesAt<V> + ZipperForking<V>,
+        SecondaryZ: ZipperMoving + ZipperPath + ZipperValuesAt<V> + ZipperForking<V>,
 {
+    /// The same as `descend_to(path)` then [`val`](ZipperValues::val), also across factor joints
     fn val_at<K: AsRef<[u8]>>(&self, path: K) -> Option<&V> {
-        if let Some(idx) = self.factor_idx(true) {
-            self.secondary[idx].val_at(path)
-        } else {
-            self.primary.val_at(path)
+        let path = path.as_ref();
+        if path.is_empty() {
+            return self.val()
+        }
+        //A value inside the focus's factor is the answer: a descent only enters the next factor at
+        // a leaf, and a leaf has nothing below it for `path` to continue into
+        let here = match self.factor_idx(false) {
+            Some(idx) => self.secondary[idx].val_at(path),
+            None => self.primary.val_at(path),
+        };
+        if here.is_some() || self.factor_paths.len() >= self.secondary.len() {
+            return here
+        }
+        match self.val_at_target(path)? {
+            (Some(idx), rest) => self.secondary[idx].val_at(rest),
+            (None, rest) => self.primary.val_at(rest),
         }
     }
 }
@@ -621,8 +730,8 @@ impl<'trie, PrimaryZ, SecondaryZ, V> ZipperReadOnlyValues<'trie, V>
     for ProductZipperG<'trie, PrimaryZ, SecondaryZ, V>
     where
         V: Clone + Send + Sync,
-        PrimaryZ: ZipperMoving + ZipperPath + ZipperReadOnlyValues<'trie, V>,
-        SecondaryZ: ZipperMoving + ZipperPath + ZipperReadOnlyValues<'trie, V>,
+        PrimaryZ: ZipperMoving + ZipperPath + ZipperReadOnlyValues<'trie, V> + ZipperForking<V>,
+        SecondaryZ: ZipperMoving + ZipperPath + ZipperReadOnlyValues<'trie, V> + ZipperForking<V>,
 {
     fn get_val(&self) -> Option<&'trie V> {
         if let Some(idx) = self.factor_idx(true) {
@@ -631,11 +740,24 @@ impl<'trie, PrimaryZ, SecondaryZ, V> ZipperReadOnlyValues<'trie, V>
             self.primary.get_val()
         }
     }
+    /// The same as `descend_to(path)` then [`get_val`](ZipperReadOnlyValues::get_val), also across
+    /// factor joints
     fn get_val_at<K: AsRef<[u8]>>(&self, path: K) -> Option<&'trie V> {
-        if let Some(idx) = self.factor_idx(true) {
-            self.secondary[idx].get_val_at(path)
-        } else {
-            self.primary.get_val_at(path)
+        let path = path.as_ref();
+        if path.is_empty() {
+            return self.get_val()
+        }
+        //See `val_at`
+        let here = match self.factor_idx(false) {
+            Some(idx) => self.secondary[idx].get_val_at(path),
+            None => self.primary.get_val_at(path),
+        };
+        if here.is_some() || self.factor_paths.len() >= self.secondary.len() {
+            return here
+        }
+        match self.val_at_target(path)? {
+            (Some(idx), rest) => self.secondary[idx].get_val_at(rest),
+            (None, rest) => self.primary.get_val_at(rest),
         }
     }
 }
@@ -1940,6 +2062,147 @@ mod tests {
         };
     }
 
+    /// `ProductZipper::val_at(p)` is `descend_to(p); val()`, at and across factor joints.  It used to
+    /// panic with the focus on a joint or inside the first node of a secondary factor
+    #[test]
+    fn product_zipper_val_at_matches_descend() {
+        fn all_paths(max_len: usize) -> Vec<Vec<u8>> {
+            let mut out = vec![vec![]];
+            let mut i = 0;
+            while i < out.len() {
+                if out[i].len() < max_len {
+                    for b in [b'a', b'b', b'c', b'd', b'x'] {
+                        let mut p = out[i].clone();
+                        p.push(b);
+                        out.push(p);
+                    }
+                }
+                i += 1;
+            }
+            out
+        }
+        let primary = PathMap::from_iter([(b"a".as_slice(), 1u64), (b"bx".as_slice(), 2), (b"b".as_slice(), 3)]);
+        let secondary = PathMap::from_iter([(b"bcd".as_slice(), 4u64), (b"bce".as_slice(), 5), (b"x".as_slice(), 6)]);
+        let mut dangling = PathMap::<u64>::new();
+        dangling.create_path(b"c");
+        dangling.set_val_at(b"d", 7);
+        let third = PathMap::from_iter([(b"a".as_slice(), 8u64), (b"cd".as_slice(), 9)]);
+        let factor_sets: [&[&PathMap<u64>]; 3] = [&[&secondary], &[&secondary, &third], &[&dangling, &secondary]];
+        //Miri is too slow for the full sweep
+        let (focus_len, suffix_len) = if cfg!(miri) { (2, 2) } else { (3, 4) };
+        let focuses = all_paths(focus_len);
+        let suffixes = all_paths(suffix_len);
+        for factors in factor_sets {
+            let new_pz = || ProductZipper::new(primary.read_zipper(), factors.iter().map(|m| m.read_zipper()));
+            for focus in focuses.iter() {
+                let mut pz = new_pz();
+                pz.descend_to(focus);
+                for suffix in suffixes.iter() {
+                    let mut expected = new_pz();
+                    expected.descend_to(focus);
+                    expected.descend_to(suffix);
+                    assert_eq!(pz.val_at(suffix), expected.val(), "focus {focus:?} path {suffix:?}");
+                }
+            }
+        }
+        //The original report: primary {a}, secondary {bcd, bce}, `val_at([])` at `a` and at `ab`
+        let primary = PathMap::from_iter([(b"a".as_slice(), 1u64)]);
+        let secondary = PathMap::from_iter([(b"bcd".as_slice(), 2u64), (b"bce".as_slice(), 3)]);
+        let mut pz = ProductZipper::new(primary.read_zipper(), [secondary.read_zipper()]);
+        pz.descend_to(b"a");
+        assert_eq!(pz.val_at(b""), Some(&1));
+        assert_eq!(pz.val_at(b"bcd"), Some(&2));
+        pz.descend_to(b"b");
+        assert_eq!(pz.val_at(b""), None);
+        assert_eq!(pz.val_at(b"ce"), Some(&3));
+
+        //Keys longer than a node's keys, with the focus partway into a node, across joints
+        let long = |n: usize, last: u8| { let mut p = vec![b'a'; n]; p.push(last); p };
+        let primary = PathMap::from_iter([(long(60, b'b'), 1u64), (long(60, b'c'), 2)]);
+        let secondary = PathMap::from_iter([(long(70, b'd'), 3u64), (b"x".to_vec(), 4)]);
+        let new_pz = || ProductZipper::new(primary.read_zipper(), [secondary.read_zipper()]);
+        for focus_len in [0, 1, 10, 47, 48, 49, 59, 60, 61, 62, 100, 131] {
+            let mut pz = new_pz();
+            let mut focus = long(60, b'b');
+            focus.extend(long(70, b'd'));
+            focus.truncate(focus_len);
+            pz.descend_to(&focus);
+            for target in [long(60, b'b'), long(60, b'c'), [long(60, b'b'), long(70, b'd')].concat(), [long(60, b'c'), b"x".to_vec()].concat(), [long(60, b'b'), b"xx".to_vec()].concat()] {
+                let Some(suffix) = target.strip_prefix(&focus[..]) else { continue };
+                let mut expected = new_pz();
+                expected.descend_to(&target);
+                assert_eq!(pz.val_at(suffix), expected.val(), "focus len {focus_len} target {target:?}");
+            }
+        }
+    }
+
+    /// `ProductZipperG::val_at(p)` and `get_val_at(p)` are its own `descend_to(p)` then `val()`, at
+    /// and across factor joints.  They used to ask only the focus's factor
+    #[test]
+    fn product_zipper_g_val_at_matches_descend() {
+        fn all_paths(max_len: usize) -> Vec<Vec<u8>> {
+            let mut out = vec![vec![]];
+            let mut i = 0;
+            while i < out.len() {
+                if out[i].len() < max_len {
+                    for b in [b'a', b'b', b'c', b'd', b'x'] {
+                        let mut p = out[i].clone();
+                        p.push(b);
+                        out.push(p);
+                    }
+                }
+                i += 1;
+            }
+            out
+        }
+        let long = |n: usize, last: u8| { let mut p = vec![b'a'; n]; p.push(last); p };
+        let primary = PathMap::from_iter([(b"a".as_slice(), 1u64), (b"bx".as_slice(), 2), (b"b".as_slice(), 3)]);
+        let secondary = PathMap::from_iter([(b"bcd".as_slice(), 4u64), (b"bce".as_slice(), 5), (b"x".as_slice(), 6)]);
+        let mut dangling = PathMap::<u64>::new();
+        dangling.create_path(b"c");
+        dangling.set_val_at(b"d", 7);
+        let third = PathMap::from_iter([(b"a".as_slice(), 8u64), (b"cd".as_slice(), 9)]);
+        let long_primary = PathMap::from_iter([(long(60, b'b'), 1u64), (long(60, b'c'), 2)]);
+        let long_secondary = PathMap::from_iter([(long(70, b'd'), 3u64), (b"x".to_vec(), 4)]);
+        let cases: [(&PathMap<u64>, &[&PathMap<u64>]); 4] = [
+            (&primary, &[&secondary]),
+            (&primary, &[&secondary, &third]),
+            (&primary, &[&dangling, &secondary]),
+            (&long_primary, &[&long_secondary]),
+        ];
+        //Miri is too slow for the full sweep
+        let (focus_len, suffix_len) = if cfg!(miri) { (2, 2) } else { (3, 4) };
+        let mut focuses = all_paths(focus_len);
+        let mut suffixes = all_paths(suffix_len);
+        let mut long_target = long(60, b'b');
+        long_target.extend(long(70, b'd'));
+        for len in [1, 10, 47, 48, 49, 60, 61, 62, 100, 131] {
+            focuses.push(long_target[..len].to_vec());
+        }
+        suffixes.extend([long(60, b'b'), long(60, b'c'), long_target.clone(), [long(60, b'c'), b"x".to_vec()].concat()]);
+        for (p, factors) in cases {
+            let new_pz = || ProductZipperG::new(p.read_zipper(), factors.iter().map(|m| m.read_zipper()));
+            for focus in focuses.iter() {
+                let mut pz = new_pz();
+                pz.descend_to(focus);
+                for suffix in suffixes.iter() {
+                    let mut expected = new_pz();
+                    expected.descend_to(focus);
+                    expected.descend_to(suffix);
+                    assert_eq!(pz.val_at(suffix), expected.val(), "focus {focus:?} path {suffix:?}");
+                    assert_eq!(pz.get_val_at(suffix), expected.val(), "focus {focus:?} path {suffix:?}");
+                    //The suffix's own path, as `val_at` from the focus finds it
+                    let mut full = focus.clone();
+                    full.extend(suffix);
+                    let mut root = new_pz();
+                    assert_eq!(root.val_at(&full), expected.val(), "from the root: path {full:?}");
+                    root.descend_to(&full);
+                    assert_eq!(root.val(), expected.val(), "path {full:?}");
+                }
+            }
+        }
+    }
+
     macro_rules! noop { ($x:ident) => {}; (*$x:ident) => {}; }
     impl_product_zipper_tests!(pz_concrete, ProductZipper, noop);
     impl_product_zipper_tests!(pz_generic, ProductZipperG, noop);
@@ -1968,6 +2231,84 @@ mod tests {
     }
 
     impl_product_zipper_tests!(pz_dependent, DependentPZAdapter, noop);
+
+    /// `DependentProductZipperG::val_at(p)` and `get_val_at(p)` are its own `descend_to(p)` then
+    /// `get_val()`, at and across factor joints, with fixed factors and with factors that depend on
+    /// the path and on the enroll payload.  They used to ask only the focus's factor
+    #[test]
+    fn dependent_zipper_get_val_at_matches_descend() {
+        fn all_paths(max_len: usize) -> Vec<Vec<u8>> {
+            let mut out = vec![vec![]];
+            let mut i = 0;
+            while i < out.len() {
+                if out[i].len() < max_len {
+                    for b in [b'a', b'b', b'c', b'd', b'x'] {
+                        let mut p = out[i].clone();
+                        p.push(b);
+                        out.push(p);
+                    }
+                }
+                i += 1;
+            }
+            out
+        }
+        /// Returns how many lookups found a value, and how many of those crossed a joint
+        fn check<'t, Z>(new_pz: &dyn Fn() -> Z, focus_factor: fn(&Z) -> usize, focuses: &[Vec<u8>], suffixes: &[Vec<u8>]) -> (usize, usize)
+            where Z: ZipperMoving + ZipperPath + ZipperValuesAt<u64> + ZipperReadOnlyValues<'t, u64>
+        {
+            let (mut crossed, mut found) = (0, 0);
+            for focus in focuses {
+                let mut pz = new_pz();
+                pz.descend_to(focus);
+                for suffix in suffixes {
+                    let mut expected = new_pz();
+                    expected.descend_to(focus);
+                    expected.descend_to(suffix);
+                    let want = expected.get_val();
+                    assert_eq!(pz.get_val_at(suffix), want, "focus {focus:?} path {suffix:?}");
+                    assert_eq!(pz.val_at(suffix), want, "focus {focus:?} path {suffix:?}");
+                    if want.is_some() {
+                        found += 1;
+                        if focus_factor(&expected) > focus_factor(&pz) { crossed += 1 }
+                    }
+                }
+            }
+            (found, crossed)
+        }
+        let primary = PathMap::from_iter([(b"a".as_slice(), 1u64), (b"bx".as_slice(), 2), (b"b".as_slice(), 3)]);
+        let secondary = PathMap::from_iter([(b"bcd".as_slice(), 4u64), (b"bce".as_slice(), 5), (b"x".as_slice(), 6)]);
+        let mut dangling = PathMap::<u64>::new();
+        dangling.create_path(b"c");
+        dangling.set_val_at(b"d", 7);
+        let third = PathMap::from_iter([(b"a".as_slice(), 8u64), (b"cd".as_slice(), 9)]);
+        let (focus_len, suffix_len) = if cfg!(miri) { (2, 2) } else { (3, 4) };
+        let focuses = all_paths(focus_len);
+        let suffixes = all_paths(suffix_len);
+
+        let factor_sets: [&[&PathMap<u64>]; 3] = [&[&secondary], &[&secondary, &third], &[&dangling, &secondary]];
+        for factors in factor_sets {
+            let (found, crossed) = check(&|| DependentPZAdapter::new(primary.read_zipper(), factors.iter().map(|m| m.read_zipper())),
+                |z| z.focus_factor(), &focuses, &suffixes);
+            assert!(found > 0 && crossed > 0 && crossed < found, "the sweep reaches values across and within joints");
+        }
+
+        //The next factor depends on the path's last byte; the payload counts the factors entered and
+        // stops after three
+        let (found, crossed) = check(&|| DependentProductZipperG::new_enroll(primary.read_zipper(), 0usize,
+            |n: usize, path: &[u8], _idx: usize| {
+                if n >= 3 { return (n, None) }
+                let m = if path.last() == Some(&b'x') { &third } else { &secondary };
+                (n + 1, Some(m.read_zipper()))
+            }), |z| z.focus_factor(), &focuses, &suffixes);
+        assert!(found > 0 && crossed > 0);
+
+        //At a joint, a path inside the factor entered there is found by `val_at` too
+        let mut pz = DependentPZAdapter::new(primary.read_zipper(), [secondary.read_zipper()]);
+        pz.descend_to(b"a");
+        assert_eq!(pz.val_at(b""), Some(&1));
+        assert_eq!(pz.val_at(b"bcd"), Some(&4));
+        assert_eq!(pz.get_val_at(b"bcd"), Some(&4));
+    }
 
     #[cfg(feature="arena_compact")]
     macro_rules! to_act {
