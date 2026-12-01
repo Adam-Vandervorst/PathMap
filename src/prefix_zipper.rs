@@ -3,7 +3,7 @@ use fast_slice_utils::{find_prefix_overlap, starts_with};
 use crate::alloc::Allocator;
 use crate::utils::ByteMask;
 use crate::PathMap;
-use crate::trie_node::{AbstractNodeRef, TaggedNodeRef};
+use crate::trie_node::{AbstractNodeRef, TaggedNodeRef, TrieNodeODRc};
 use crate::zipper::*;
 
 #[derive(Clone)]
@@ -120,21 +120,21 @@ impl<'prefix, Z>  PrefixZipper<'prefix, Z>
     /// Descends over whatever remains of the `prefix`, leaving the focus at the source's root
     ///
     /// Returns `true` if the focus moved.  The descended bytes are appended to this zipper's path
-    /// buffer and reported to `obs`.  Does nothing if the focus is already within the source.
+    /// buffer and reported to `obs`.  Does nothing if the focus is not on the prefix or if the
+    /// source's root does not exist.
+    #[inline]
     fn consume_prefix<Obs: PathObserver>(&mut self, obs: &mut Obs) -> bool {
+        let PrefixPos::Prefix { valid } = self.position else {
+            return false;
+        };
         if !self.source.path_exists() {
             return false;
         }
-        match self.position.prefixed_depth() {
-            Some(prefixed_depth) => {
-                let prefix_rest = &self.prefix[self.origin_depth + prefixed_depth..];
-                self.path.extend_from_slice(prefix_rest);
-                obs.descend_to(prefix_rest);
-                self.position = PrefixPos::Source;
-                true
-            },
-            None => false,
-        }
+        let prefix_rest = &self.prefix[self.origin_depth + valid..];
+        self.path.extend_from_slice(prefix_rest);
+        obs.descend_to(prefix_rest);
+        self.position = PrefixPos::Source;
+        true
     }
 
     fn ascend_n(&mut self, mut steps: usize) -> Result<(), usize> {
@@ -198,12 +198,7 @@ impl<'prefix, Z>  PrefixZipper<'prefix, Z>
         self.set_valid(0);
         Some(ascended)
     }
-}
 
-impl<'prefix, Z>  PrefixZipper<'prefix, Z>
-    where
-        Z: ZipperMoving
-{
     /// Moves to the next (`NEXT`) or previous sibling byte
     fn to_sibling_byte<const NEXT: bool>(&mut self) -> Option<u8> {
         match self.position {
@@ -214,10 +209,11 @@ impl<'prefix, Z>  PrefixZipper<'prefix, Z>
             },
             //One byte off the prefix, the parent is on the prefix, and its only child is the next
             // prefix byte
-            PrefixPos::PrefixOff { valid, invalid: 1 } if self.source.path_exists() => {
+            PrefixPos::PrefixOff { valid, invalid: 1 } => {
                 let byte = self.prefix[self.origin_depth + valid];
                 let focus_byte = self.path.last_mut().unwrap();
-                if (NEXT && byte > *focus_byte) || (!NEXT && byte < *focus_byte) {
+                let in_dir = if NEXT { byte > *focus_byte } else { byte < *focus_byte };
+                if in_dir && self.source.path_exists() {
                     *focus_byte = byte;
                     self.set_valid(valid + 1);
                     Some(byte)
@@ -232,7 +228,7 @@ impl<'prefix, Z>  PrefixZipper<'prefix, Z>
     }
 }
 
-impl<'prefix, Z>  PrefixZipper<'prefix, Z> {
+impl<'prefix, Z> PrefixZipper<'prefix, Z> {
     /// Private function to deal with `at` methods, that take paths relative to the zipper focus
     #[inline]
     fn adjust_lookup_path<'a>(&'a self, path: &'a [u8]) -> Option<&'a [u8]> {
@@ -259,42 +255,90 @@ impl<'prefix, Z>  PrefixZipper<'prefix, Z> {
             PrefixPos::Source => Some(&[]),
         }
     }
-}
 
-impl<'prefix, Z> PrefixZipper<'prefix, Z> {
-    /// Builds the subtrie at the location `stem.len()` bytes above the source's root along the
-    /// prefix: the `stem` path, then the source's `subtrie`, with the source's root value at the
-    /// end of `stem`
-    ///
-    /// The chain along `stem` exists whenever the source's root does, even with nothing below it,
-    /// so it is created as a dangling path in that case.  Returns an empty map if the source's root
-    /// does not exist.
-    fn stem_map<V: Clone + Send + Sync + Unpin, A: Allocator>(&self, stem: &[u8], subtrie: PathMap<V, A>) -> PathMap<V, A>
+    /// Builds the root node of the subtrie `stem.len()` bytes above the source's root: the `stem`
+    /// path, then `child`, with the source's root value at the end of `stem` (or a dangling path
+    /// if both are empty)
+    fn wrap_stem_node<V: Clone + Send + Sync, A: Allocator>(
+        &self,
+        stem: &[u8],
+        child: Option<TrieNodeODRc<V, A>>,
+    ) -> TrieNodeODRc<V, A>
         where Z: ZipperSubtries<V, A>
     {
         debug_assert!(!stem.is_empty());
-        let mut map = PathMap::new_in(self.source.alloc());
-        if self.source.path_exists() {
-            let mut wz = map.write_zipper_at_path(stem);
-            wz.graft_map(subtrie);
-            //The source's root value is strictly below the stem's root, so it is part of the
-            // subtrie regardless of whether `graft_map` carries root values
-            if let Some(val) = self.source.val() {
-                wz.set_val(val.clone());
+        let alloc = self.source.alloc();
+        let child = child.filter(|node| !node.as_tagged().node_is_empty());
+        let val = self.source.val().cloned();
+        #[cfg(not(feature = "all_dense_nodes"))]
+        {
+            use crate::line_list_node::LineListNode;
+            use crate::trie_node::TrieNode;
+            let mut node = LineListNode::new_in(alloc.clone());
+            match (child, val) {
+                (Some(child), Some(val)) => {
+                    //A list node holds a value and onward child at the same key only at length 1
+                    let (head, last) = stem.split_at(stem.len() - 1);
+                    node.node_set_val(last, val).unwrap_or_else(|_| unreachable!());
+                    node.node_set_branch(last, child).unwrap_or_else(|_| unreachable!());
+                    let leaf = TrieNodeODRc::new_in(node, alloc.clone());
+                    if head.is_empty() {
+                        return leaf;
+                    }
+                    let mut parent = LineListNode::new_in(alloc.clone());
+                    parent.node_set_branch(head, leaf).unwrap_or_else(|_| unreachable!());
+                    TrieNodeODRc::new_in(parent, alloc)
+                },
+                (None, Some(val)) => {
+                    node.node_set_val(stem, val).unwrap_or_else(|_| unreachable!());
+                    TrieNodeODRc::new_in(node, alloc)
+                },
+                (child, None) => {
+                    node.node_set_branch(stem, child.unwrap_or_else(TrieNodeODRc::new_empty))
+                        .unwrap_or_else(|_| unreachable!());
+                    TrieNodeODRc::new_in(node, alloc)
+                },
             }
-            wz.create_path();
         }
-        map
+        #[cfg(feature = "all_dense_nodes")]
+        {
+            use crate::dense_byte_node::DenseByteNode;
+            let (&last, head) = stem.split_last().unwrap();
+            let mut leaf = DenseByteNode::with_capacity_in(1, alloc.clone());
+            match (child, val) {
+                (None, None) => { leaf.set_dangling_cf(last); },
+                (child, val) => {
+                    if let Some(child) = child { leaf.set_child(last, child); }
+                    if let Some(val) = val { leaf.set_val(last, val); }
+                },
+            }
+            let mut node = TrieNodeODRc::new_in(leaf, alloc.clone());
+            for &b in head.iter().rev() {
+                let mut parent = DenseByteNode::with_capacity_in(1, alloc.clone());
+                parent.set_child(b, node);
+                node = TrieNodeODRc::new_in(parent, alloc.clone());
+            }
+            node
+        }
     }
 
-    /// The [TrieRef] counterpart of [Self::stem_map]
-    fn stem_trie_ref<'a, V: Clone + Send + Sync + Unpin, A: Allocator + 'a>(&self, stem: &[u8], subtrie: Option<PathMap<V, A>>) -> TrieRef<'a, V, A>
+    /// Builds the subtrie root node for `stem` from an infallible source, or `None` if the
+    /// source's root does not exist
+    fn stem_node<V: Clone + Send + Sync, A: Allocator>(&self, stem: &[u8]) -> Option<TrieNodeODRc<V, A>>
+        where Z: ZipperInfallibleSubtries<V, A> + ZipperSubtries<V, A>
+    {
+        self.source.path_exists().then(|| self.wrap_stem_node(stem, self.source.get_focus().into_option()))
+    }
+
+    /// Fallible counterpart of [Self::stem_node] for [ZipperSubtries]
+    fn try_stem_node<V: Clone + Send + Sync + Unpin, A: Allocator>(&self, stem: &[u8]) -> Option<Option<TrieNodeODRc<V, A>>>
         where Z: ZipperSubtries<V, A>
     {
-        match subtrie {
-            Some(subtrie) if self.source.path_exists() => TrieRef::from(self.stem_map(stem, subtrie)),
-            _ => TrieRefOwned::new_invalid_in(self.source.alloc()).into(),
+        if !self.source.path_exists() {
+            return Some(None);
         }
+        let child = self.source.trie_ref()?.get_focus().into_option();
+        Some(Some(self.wrap_stem_node(stem, child)))
     }
 }
 
@@ -467,11 +511,7 @@ impl<'prefix, Z> ZipperMoving for PrefixZipper<'prefix, Z>
     }
 
     fn val_count(&self) -> usize {
-        match self.position {
-            //Off the prefix there is nothing, but the source is still at its root
-            PrefixPos::PrefixOff {..} => 0,
-            _ => self.source.val_count(),
-        }
+        if self.position.is_invalid() { 0 } else { self.source.val_count() }
     }
 
     fn descend_to_existing<K: AsRef<[u8]>>(&mut self, patho: K) -> usize {
@@ -537,16 +577,40 @@ impl<'prefix, Z> ZipperMoving for PrefixZipper<'prefix, Z>
         if self.position.is_invalid() {
             return false;
         }
-        //Consuming the remainder of the prefix is itself a movement, so it must be reflected in the
-        // return value even when the source zipper can't descend any further
         let descended_prefix = self.consume_prefix(obs);
-        //The source's root ends the descent like any other location if it has a value or doesn't
-        // have exactly one child
-        if descended_prefix && (self.source.is_val() || self.source.child_count() != 1) {
+        //The source's root ends the descent if it holds a value; if it branches or is a leaf,
+        // the source's own `descend_until_observed` is already a no-op
+        if descended_prefix && self.source.is_val() {
             return true;
         }
-        //Fan the descended bytes out to our own path buffer as well as the caller's observer
         descended_prefix | self.source.descend_until_observed(&mut (&mut self.path, &mut *obs))
+    }
+
+    fn descend_until_max_bytes_observed<Obs: PathObserver>(&mut self, max_bytes: usize, obs: &mut Obs) -> bool {
+        if max_bytes == 0 {
+            return false;
+        }
+        let (descended_prefix, remaining) = match self.position {
+            PrefixPos::Source => (false, max_bytes),
+            PrefixPos::Prefix { valid } => {
+                if !self.source.path_exists() {
+                    return false;
+                }
+                let rest = &self.prefix[self.origin_depth + valid..];
+                let taken_len = max_bytes.min(rest.len());
+                let taken = &rest[..taken_len];
+                self.path.extend_from_slice(taken);
+                obs.descend_to(taken);
+                self.set_valid(valid + taken_len);
+                let remaining = max_bytes - taken_len;
+                if remaining == 0 || self.source.is_val() {
+                    return true;
+                }
+                (true, remaining)
+            },
+            PrefixPos::PrefixOff {..} => return false,
+        };
+        descended_prefix | self.source.descend_until_max_bytes_observed(remaining, &mut (&mut self.path, &mut *obs))
     }
 
     #[inline]
@@ -625,7 +689,10 @@ impl<'prefix, Z> ZipperIteration for PrefixZipper<'prefix, Z>
                     self.ascend(invalid);
                     obs.ascend(invalid);
                 }
-                if self.consume_prefix(obs) && self.source.is_val() {
+                if !self.consume_prefix(obs) {
+                    break 'search false;
+                }
+                if self.source.is_val() {
                     break 'search true;
                 }
             }
@@ -643,38 +710,46 @@ impl<'prefix, Z> ZipperIteration for PrefixZipper<'prefix, Z>
         if self.position.is_invalid() {
             return false;
         }
-        //As in `descend_until`, consuming the prefix is movement in its own right
-        let descended_prefix = self.consume_prefix(obs);
-        descended_prefix | self.source.descend_last_path_observed(&mut (&mut self.path, &mut *obs))
+        self.consume_prefix(obs) | self.source.descend_last_path_observed(&mut (&mut self.path, &mut *obs))
     }
 
     fn descend_first_k_path_observed<Obs: PathObserver>(&mut self, k: usize, obs: &mut Obs) -> bool {
         if k == 0 {
             return false;
         }
-        if self.position.is_invalid() || !self.source.path_exists() {
-            return false;
-        }
-        //The prefix is a single forced path, so the bytes it contributes always exist and never
-        //branch.  Descend as much of `k` as the prefix covers, then ask the source for the rest.
-        let prefix_rest = match self.position.prefixed_depth() {
-            Some(prefixed_depth) => self.prefix.len() - self.origin_depth - prefixed_depth,
-            None => 0,
-        };
-        if k <= prefix_rest {
-            let taken = &self.prefix[self.path.len()..self.path.len() + k];
-            self.path.extend_from_slice(taken);
-            obs.descend_to(taken);
-            self.set_valid(self.path.len() - self.origin_depth);
-            return true
-        }
-        self.consume_prefix(obs);
-        if self.source.descend_first_k_path_observed(k - prefix_rest, &mut (&mut self.path, &mut *obs)) {
-            true
-        } else {
-            self.ascend(prefix_rest);
-            obs.ascend(prefix_rest);
-            false
+        match self.position {
+            PrefixPos::PrefixOff {..} => false,
+            PrefixPos::Source => {
+                self.source.descend_first_k_path_observed(k, &mut (&mut self.path, &mut *obs))
+            },
+            PrefixPos::Prefix { valid } => {
+                if !self.source.path_exists() {
+                    return false;
+                }
+                //The prefix is a single forced path, so the bytes it contributes always exist and
+                // never branch.  Descend as much of `k` as the prefix covers, then ask the source
+                // for the rest.
+                let rest = &self.prefix[self.origin_depth + valid..];
+                let rest_len = rest.len();
+                if k <= rest_len {
+                    let taken = &rest[..k];
+                    self.path.extend_from_slice(taken);
+                    obs.descend_to(taken);
+                    self.set_valid(valid + k);
+                    return true;
+                }
+                self.path.extend_from_slice(rest);
+                obs.descend_to(rest);
+                self.position = PrefixPos::Source;
+                if self.source.descend_first_k_path_observed(k - rest_len, &mut (&mut self.path, &mut *obs)) {
+                    true
+                } else {
+                    self.path.truncate(self.path.len() - rest_len);
+                    self.position = PrefixPos::Prefix { valid };
+                    obs.ascend(rest_len);
+                    false
+                }
+            },
         }
     }
 
@@ -685,48 +760,45 @@ impl<'prefix, Z> ZipperIteration for PrefixZipper<'prefix, Z>
             obs.ascend(depth);
             return false;
         }
-        if let PrefixPos::PrefixOff { valid, invalid } = self.position {
-            //Off the prefix, the only location that can follow the focus is on the prefix: it must
-            // sort after the focus, and the common root must be on the prefix (where the focus left
-            // it, or above)
-            let mismatch = self.origin_depth + valid;
-            if k >= invalid && self.path[mismatch] < self.prefix[mismatch] && self.source.path_exists() {
-                self.ascend(invalid);
-                obs.ascend(invalid);
-                if self.descend_first_k_path_observed(invalid, obs) {
-                    return true;
+        let rewind = match self.position {
+            PrefixPos::PrefixOff { valid, invalid } => {
+                //Off the prefix, the only location that can follow the focus is on the prefix: it
+                // must sort after the focus, and the common root must be on the prefix (where the
+                // focus left it, or above)
+                let mismatch = self.origin_depth + valid;
+                if k >= invalid && self.path[mismatch] < self.prefix[mismatch] && self.source.path_exists() {
+                    self.ascend(invalid);
+                    obs.ascend(invalid);
+                    if self.descend_first_k_path_observed(invalid, obs) {
+                        return true;
+                    }
+                    k - invalid
+                } else {
+                    k
                 }
-                self.ascend(k - invalid);
-                obs.ascend(k - invalid);
-                return false;
-            }
-            self.ascend(k);
-            obs.ascend(k);
-            return false;
+            },
+            PrefixPos::Source => {
+                //Only the portion of `k` inside the source can have alternatives to step to, so
+                // `k` is clamped to the source's depth.  Iterating at the clamped depth visits
+                // exactly the same positions, because the prefix above it is a single forced path.
+                let source_depth = self.source.depth();
+                if source_depth > 0 {
+                    let clamped = k.min(source_depth);
+                    if self.source.to_next_k_path_observed(clamped, &mut (&mut self.path, &mut *obs)) {
+                        return true;
+                    }
+                    k - clamped
+                } else {
+                    k
+                }
+            },
+            PrefixPos::Prefix {..} => k,
+        };
+        if rewind > 0 {
+            self.ascend(rewind);
+            obs.ascend(rewind);
         }
-        //Only the portion of `k` inside the source can have alternatives to step to, so `k` is
-        //clamped to the source's depth.  Iterating at the clamped depth visits exactly the same
-        //positions, because the prefix above it is a single forced path.
-        let source_depth = self.source.depth();
-        if source_depth == 0 {
-            //Entirely within the prefix, which offers no alternatives
-            let ascended = self.ascend(k);
-            debug_assert_eq!(ascended, k);
-            obs.ascend(k);
-            return false
-        }
-        let clamped = k.min(source_depth);
-        if self.source.to_next_k_path_observed(clamped, &mut (&mut self.path, &mut *obs)) {
-            true
-        } else {
-            //The source rewound to its root; ascend the rest of `k` back up through the prefix
-            let remaining = k - clamped;
-            if remaining > 0 {
-                self.ascend(remaining);
-                obs.ascend(remaining);
-            }
-            false
-        }
+        false
     }
 }
 
@@ -796,7 +868,7 @@ impl<'prefix, V: Clone + Send + Sync + Unpin, Z, A: Allocator> ZipperSubtries<V,
         }
         match self.prefix_path_below_focus() {
             Some([]) => self.source.try_make_map(),
-            Some(stem) => Some(self.stem_map(stem, self.source.try_make_map()?)),
+            Some(stem) => Some(PathMap::new_with_root_in(self.try_stem_node(stem)?, None, self.source.alloc())),
             None => Some(PathMap::new_in(self.source.alloc())),
         }
     }
@@ -806,7 +878,9 @@ impl<'prefix, V: Clone + Send + Sync + Unpin, Z, A: Allocator> ZipperSubtries<V,
         }
         match self.prefix_path_below_focus() {
             Some([]) => self.source.trie_ref(),
-            Some(stem) => Some(self.stem_trie_ref(stem, self.source.try_make_map())),
+            Some(stem) => Some(TrieRefOwned::new_with_node_and_val_in(
+                self.try_stem_node(stem)?, None, self.source.alloc(),
+            ).into()),
             None => Some(TrieRefOwned::new_invalid_in(self.source.alloc()).into()),
         }
     }
@@ -820,19 +894,23 @@ impl<'prefix, V: Clone + Send + Sync + Unpin, Z, A: Allocator> ZipperInfallibleS
     fn make_map(&self) -> PathMap<V, A> {
         match self.prefix_path_below_focus() {
             Some([]) => self.source.make_map(),
-            Some(stem) => self.stem_map(stem, self.source.make_map()),
+            Some(stem) => PathMap::new_with_root_in(self.stem_node(stem), None, self.source.alloc()),
             None => PathMap::new_in(self.source.alloc()),
         }
     }
     fn get_trie_ref(&self) -> TrieRef<'_, V, A> {
         match self.prefix_path_below_focus() {
             Some([]) => self.source.get_trie_ref(),
-            Some(stem) => self.stem_trie_ref(stem, Some(self.source.make_map())),
+            Some(stem) => TrieRefOwned::new_with_node_and_val_in(self.stem_node(stem), None, self.source.alloc()).into(),
             None => TrieRefOwned::new_invalid_in(self.source.alloc()).into(),
         }
     }
     fn get_focus(&self) -> OpaqueAbstractNodeRef<'_, V, A> {
-        self.get_focus_at([])
+        match self.prefix_path_below_focus() {
+            Some([]) => self.source.get_focus(),
+            Some(stem) => OpaqueAbstractNodeRef(self.stem_node(stem).map_or(AbstractNodeRef::None, AbstractNodeRef::OwnedRc)),
+            None => OpaqueAbstractNodeRef(AbstractNodeRef::None),
+        }
     }
     fn get_focus_at<K: AsRef<[u8]>>(&self, path: K) -> OpaqueAbstractNodeRef<'_, V, A> {
         let path = path.as_ref();
@@ -842,24 +920,24 @@ impl<'prefix, V: Clone + Send + Sync + Unpin, Z, A: Allocator> ZipperInfallibleS
         if let Some(source_path) = path.strip_prefix(rest_prefix) {
             //The location is the source's root or below it
             self.source.get_focus_at(source_path)
-        } else if rest_prefix.starts_with(path) {
+        } else if let Some(stem) = rest_prefix.strip_prefix(path) {
             //The location is on the prefix, strictly above the source's root
-            let stem = self.stem_map(&rest_prefix[path.len()..], self.source.make_map());
-            OpaqueAbstractNodeRef(stem.into_root().0.map_or(AbstractNodeRef::None, AbstractNodeRef::OwnedRc))
+            OpaqueAbstractNodeRef(self.stem_node(stem).map_or(AbstractNodeRef::None, AbstractNodeRef::OwnedRc))
         } else {
             OpaqueAbstractNodeRef(AbstractNodeRef::None)
         }
     }
     fn try_borrow_focus(&self) -> Option<OpaqueTrieNodeRef<'_, V, A>> {
         //The nodes along the prefix are not stored anywhere, so there is nothing to borrow
-        match self.position {
-            PrefixPos::Source => self.source.try_borrow_focus(),
-            _ => None,
-        }
+        if self.position.is_source() { self.source.try_borrow_focus() } else { None }
     }
 }
 
-impl<'prefix, 'a, V: Clone + Send + Sync + Unpin + 'a, Z, A: Allocator + 'a> ZipperReadOnlySubtries<'a, V, A> for PrefixZipper<'prefix, Z> where Z: ZipperReadOnlySubtries<'a, V, A>, Self: zipper_priv::ZipperReadOnlyPriv<'a, V, A> + ZipperSubtries<V, A> {
+impl<'prefix, 'a, V: Clone + Send + Sync + Unpin + 'a, Z, A: Allocator + 'a> ZipperReadOnlySubtries<'a, V, A> for PrefixZipper<'prefix, Z>
+    where
+        Z: ZipperReadOnlySubtries<'a, V, A>,
+        Self: zipper_priv::ZipperReadOnlyPriv<'a, V, A> + ZipperSubtries<V, A>,
+{
     //A location on the prefix has no counterpart in the source, so the source's own `TrieRefT` can't
     // express it.  It is built as an owned trie instead, as in `get_trie_ref`
     type TrieRefT = TrieRef<'a, V, A>;
@@ -870,8 +948,12 @@ impl<'prefix, 'a, V: Clone + Send + Sync + Unpin + 'a, Z, A: Allocator + 'a> Zip
         };
         if let Some(source_path) = path.strip_prefix(rest_prefix) {
             self.source.trie_ref_at_path(source_path).into()
-        } else if rest_prefix.starts_with(path) {
-            self.stem_trie_ref(&rest_prefix[path.len()..], self.source.try_make_map())
+        } else if let Some(stem) = rest_prefix.strip_prefix(path) {
+            let root = self.source.path_exists().then(|| {
+                let child = self.source.trie_ref_at_path([]).into().get_focus().into_option();
+                self.wrap_stem_node(stem, child)
+            });
+            TrieRefOwned::new_with_node_and_val_in(root, None, self.source.alloc()).into()
         } else {
             TrieRefOwned::new_invalid_in(self.source.alloc()).into()
         }
@@ -1368,6 +1450,40 @@ mod tests {
         dst.write_zipper().graft(&pz);
         assert_eq!(dump(&dst), stem);
         assert!(pz.trie_ref_at_path(&[2u8, 3]).path_exists());
+
+        //All four (child, val) combinations with 1-byte and long (> MAX_NODE_KEY_BYTES) stems,
+        // plus a missing source and a write-zipper source
+        let long_stem = vec![b'a'; crate::trie_node::MAX_NODE_KEY_BYTES + 12];
+        for stem in [&[9u8][..], &long_stem[..]] {
+            for (entries, want_at_stem, want_child) in [
+                (&[(&[][..], 5u64), (&[7u8][..], 1)][..], Some(5), Some(1)),
+                (&[(&[][..], 5u64)][..], Some(5), None),
+                (&[(&[7u8][..], 1)][..], None, Some(1)),
+                (&[][..], None, None),
+            ] {
+                let mut src: PathMap<u64> = entries.iter().copied().collect();
+                let pz = PrefixZipper::new(stem, src.read_zipper());
+                let mut child_path = stem.to_vec();
+                child_path.push(7);
+                for map in [pz.make_map(), pz.try_make_map().unwrap(), pz.get_trie_ref().make_map(), pz.trie_ref().unwrap().make_map(), pz.trie_ref_at_path(&[]).make_map()] {
+                    assert!(map.path_exists_at(stem));
+                    assert_eq!(map.val_at(stem).copied(), want_at_stem);
+                    assert_eq!(map.val_at(&child_path).copied(), want_child);
+                }
+                let wz_pz = PrefixZipper::new(stem, src.write_zipper());
+                let map = wz_pz.make_map();
+                assert!(map.path_exists_at(stem));
+                assert_eq!(map.val_at(stem).copied(), want_at_stem);
+                assert_eq!(map.val_at(&child_path).copied(), want_child);
+            }
+            let missing_src: PathMap<u64> = [(&[0u8][..], 1u64)].into_iter().collect();
+            let pz = PrefixZipper::new(stem, missing_src.read_zipper_at_path(&[5u8]));
+            assert!(dump(&pz.make_map()).is_empty());
+            assert!(dump(&pz.try_make_map().unwrap()).is_empty());
+            assert!(!pz.get_trie_ref().path_exists());
+            assert!(!pz.trie_ref().unwrap().path_exists());
+            assert!(!pz.trie_ref_at_path(&[]).path_exists());
+        }
     }
 
     /// Moves that end, start or look one byte off the prefix, or stop at the source's root
@@ -1388,6 +1504,24 @@ mod tests {
         assert!(pz.descend_until_max_bytes(5));
         assert_eq!(pz.path(), &[1, 2]);
         assert_eq!(pz.child_count(), 2);
+
+        //`descend_until_max_bytes_observed` mid-prefix, across the seam, and inside the source
+        let src: PathMap<u64> = [(&[3u8, 4, 5][..], 1u64)].into_iter().collect();
+        let mut pz = PrefixZipper::new(&[1u8, 2][..], src.read_zipper());
+        let mut obs = Vec::<u8>::new();
+        assert!(!pz.descend_until_max_bytes_observed(0, &mut obs));
+        assert!(pz.descend_until_max_bytes_observed(1, &mut obs));
+        assert_eq!(pz.path(), &[1]);
+        assert_eq!(obs, &[1]);
+        assert!(pz.descend_until_max_bytes_observed(2, &mut obs));
+        assert_eq!(pz.path(), &[1, 2, 3]);
+        assert_eq!(obs, &[1, 2, 3]);
+        assert!(pz.descend_until_max_bytes_observed(1, &mut obs));
+        assert_eq!(pz.path(), &[1, 2, 3, 4]);
+        assert_eq!(obs, &[1, 2, 3, 4]);
+        assert!(pz.descend_until_max_bytes_observed(5, &mut obs));
+        assert_eq!(pz.path(), &[1, 2, 3, 4, 5]);
+        assert_eq!(obs, &[1, 2, 3, 4, 5]);
 
         //One byte off the prefix, the next prefix byte is a sibling
         let src: PathMap<u64> = [(&[9u8][..], 1u64), (&[8u8][..], 2)].into_iter().collect();
@@ -1426,6 +1560,12 @@ mod tests {
         pz.descend_to(&[1u8, 0]);
         assert!(!pz.to_next_k_path(1));
         assert_eq!(pz.path(), &[1]);
+        pz.reset();
+        pz.descend_to(&[1u8, 0, 0]);
+        let mut obs = pz.path().to_vec();
+        assert!(!pz.to_next_k_path_observed(3, &mut obs));
+        assert_eq!(pz.path(), &[]);
+        assert_eq!(obs, &[]);
         pz.reset();
         pz.descend_to_byte(3);
         assert!(!pz.to_next_k_path(1));
