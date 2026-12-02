@@ -8,9 +8,9 @@ use crate::zipper::*;
 
 #[derive(Clone)]
 enum PrefixPos {
+    Source,
     Prefix { valid: usize },
     PrefixOff { valid: usize, invalid: usize },
-    Source,
 }
 
 impl PrefixPos {
@@ -257,19 +257,19 @@ impl<'prefix, Z> PrefixZipper<'prefix, Z> {
     }
 
     /// Builds the root node of the subtrie `stem.len()` bytes above the source's root: the `stem`
-    /// path, then `child`, with the source's root value at the end of `stem` (or a dangling path
-    /// if both are empty)
+    /// path, then `child`, with `val` at the end of `stem` (or a dangling path if both are empty).
+    /// `child` must already have empty nodes filtered out.
     fn wrap_stem_node<V: Clone + Send + Sync, A: Allocator>(
         &self,
         stem: &[u8],
         child: Option<TrieNodeODRc<V, A>>,
+        val: Option<V>,
     ) -> TrieNodeODRc<V, A>
         where Z: ZipperSubtries<V, A>
     {
         debug_assert!(!stem.is_empty());
+        debug_assert!(child.as_ref().map_or(true, |node| !node.as_tagged().node_is_empty()));
         let alloc = self.source.alloc();
-        let child = child.filter(|node| !node.as_tagged().node_is_empty());
-        let val = self.source.val().cloned();
         #[cfg(not(feature = "all_dense_nodes"))]
         {
             use crate::line_list_node::LineListNode;
@@ -327,7 +327,11 @@ impl<'prefix, Z> PrefixZipper<'prefix, Z> {
     fn stem_node<V: Clone + Send + Sync, A: Allocator>(&self, stem: &[u8]) -> Option<TrieNodeODRc<V, A>>
         where Z: ZipperInfallibleSubtries<V, A> + ZipperSubtries<V, A>
     {
-        self.source.path_exists().then(|| self.wrap_stem_node(stem, self.source.get_focus().into_option()))
+        self.source.path_exists().then(|| {
+            let child = self.source.get_focus().into_option()
+                .filter(|node| !node.as_tagged().node_is_empty());
+            self.wrap_stem_node(stem, child, self.source.val().cloned())
+        })
     }
 
     /// Fallible counterpart of [Self::stem_node] for [ZipperSubtries]
@@ -337,8 +341,37 @@ impl<'prefix, Z> PrefixZipper<'prefix, Z> {
         if !self.source.path_exists() {
             return Some(None);
         }
-        let child = self.source.trie_ref()?.get_focus().into_option();
-        Some(Some(self.wrap_stem_node(stem, child)))
+        let (child, root_val) = self.source.try_make_map()?.into_root();
+        #[cfg(feature = "graft_root_vals")]
+        let val = root_val;
+        #[cfg(not(feature = "graft_root_vals"))]
+        let val = {
+            let _ = root_val;
+            self.source.val().cloned()
+        };
+        Some(Some(self.wrap_stem_node(stem, child, val)))
+    }
+
+    /// Outlined slow path for [ZipperReadOnlySubtries::trie_ref_at_path] when the focus is on the prefix
+    #[inline(never)]
+    fn trie_ref_at_path_from_prefix<'a, V: Clone + Send + Sync + Unpin + 'a, A: Allocator + 'a>(
+        &self,
+        valid: usize,
+        path: &[u8],
+    ) -> TrieRef<'a, V, A>
+        where Z: ZipperReadOnlySubtries<'a, V, A> + ZipperSubtries<V, A>
+    {
+        let rest_prefix = &self.prefix[self.origin_depth + valid..];
+        let min_len = path.len().min(rest_prefix.len());
+        if path[..min_len] == rest_prefix[..min_len] {
+            if path.len() >= rest_prefix.len() {
+                return self.source.trie_ref_at_path(&path[rest_prefix.len()..]).into();
+            }
+            if let Some(Some(root)) = self.try_stem_node(&rest_prefix[path.len()..]) {
+                return TrieRefOwned::new_with_node_and_val_in(Some(root), None, self.source.alloc()).into();
+            }
+        }
+        TrieRefBorrowed::new_invalid_in(self.source.alloc()).into()
     }
 }
 
@@ -861,29 +894,40 @@ impl<'prefix, V: Clone + Send + Sync + Unpin, Z, A: Allocator> ZipperSubtries<V,
     where
         Z: ZipperSubtries<V, A>
 {
+    #[inline]
     fn native_subtries(&self) -> bool { self.source.native_subtries() }
+    #[inline]
     fn try_make_map(&self) -> Option<PathMap<V, A>> {
         if !self.native_subtries() {
             return None
         }
-        match self.prefix_path_below_focus() {
-            Some([]) => self.source.try_make_map(),
-            Some(stem) => Some(PathMap::new_with_root_in(self.try_stem_node(stem)?, None, self.source.alloc())),
-            None => Some(PathMap::new_in(self.source.alloc())),
+        match self.position {
+            PrefixPos::Source => self.source.try_make_map(),
+            PrefixPos::Prefix { valid } => {
+                let stem = &self.prefix[self.origin_depth + valid..];
+                Some(PathMap::new_with_root_in(self.try_stem_node(stem)?, None, self.source.alloc()))
+            },
+            PrefixPos::PrefixOff { .. } => Some(PathMap::new_in(self.source.alloc())),
         }
     }
+    #[inline]
     fn trie_ref(&self) -> Option<TrieRef<'_, V, A>> {
         if !self.native_subtries() {
             return None
         }
-        match self.prefix_path_below_focus() {
-            Some([]) => self.source.trie_ref(),
-            Some(stem) => Some(TrieRefOwned::new_with_node_and_val_in(
-                self.try_stem_node(stem)?, None, self.source.alloc(),
-            ).into()),
-            None => Some(TrieRefOwned::new_invalid_in(self.source.alloc()).into()),
+        match self.position {
+            PrefixPos::Source => self.source.trie_ref(),
+            PrefixPos::Prefix { valid } => {
+                let stem = &self.prefix[self.origin_depth + valid..];
+                Some(match self.try_stem_node(stem)? {
+                    Some(root) => TrieRefOwned::new_with_node_and_val_in(Some(root), None, self.source.alloc()).into(),
+                    None => TrieRefBorrowed::new_invalid_in(self.source.alloc()).into(),
+                })
+            },
+            PrefixPos::PrefixOff { .. } => Some(TrieRefBorrowed::new_invalid_in(self.source.alloc()).into()),
         }
     }
+    #[inline]
     fn alloc(&self) -> A { self.source.alloc() }
 }
 
@@ -891,42 +935,67 @@ impl<'prefix, V: Clone + Send + Sync + Unpin, Z, A: Allocator> ZipperInfallibleS
     where
         Z: ZipperInfallibleSubtries<V, A> + ZipperSubtries<V, A>
 {
+    #[inline]
     fn make_map(&self) -> PathMap<V, A> {
-        match self.prefix_path_below_focus() {
-            Some([]) => self.source.make_map(),
-            Some(stem) => PathMap::new_with_root_in(self.stem_node(stem), None, self.source.alloc()),
-            None => PathMap::new_in(self.source.alloc()),
+        match self.position {
+            PrefixPos::Source => self.source.make_map(),
+            PrefixPos::Prefix { valid } => {
+                let stem = &self.prefix[self.origin_depth + valid..];
+                PathMap::new_with_root_in(self.stem_node(stem), None, self.source.alloc())
+            },
+            PrefixPos::PrefixOff { .. } => PathMap::new_in(self.source.alloc()),
         }
     }
+    #[inline]
     fn get_trie_ref(&self) -> TrieRef<'_, V, A> {
-        match self.prefix_path_below_focus() {
-            Some([]) => self.source.get_trie_ref(),
-            Some(stem) => TrieRefOwned::new_with_node_and_val_in(self.stem_node(stem), None, self.source.alloc()).into(),
-            None => TrieRefOwned::new_invalid_in(self.source.alloc()).into(),
+        match self.position {
+            PrefixPos::Source => self.source.get_trie_ref(),
+            PrefixPos::Prefix { valid } => {
+                let stem = &self.prefix[self.origin_depth + valid..];
+                match self.stem_node(stem) {
+                    Some(root) => TrieRefOwned::new_with_node_and_val_in(Some(root), None, self.source.alloc()).into(),
+                    None => TrieRefBorrowed::new_invalid_in(self.source.alloc()).into(),
+                }
+            },
+            PrefixPos::PrefixOff { .. } => TrieRefBorrowed::new_invalid_in(self.source.alloc()).into(),
         }
     }
+    #[inline]
     fn get_focus(&self) -> OpaqueAbstractNodeRef<'_, V, A> {
-        match self.prefix_path_below_focus() {
-            Some([]) => self.source.get_focus(),
-            Some(stem) => OpaqueAbstractNodeRef(self.stem_node(stem).map_or(AbstractNodeRef::None, AbstractNodeRef::OwnedRc)),
-            None => OpaqueAbstractNodeRef(AbstractNodeRef::None),
+        match self.position {
+            PrefixPos::Source => self.source.get_focus(),
+            PrefixPos::Prefix { valid } => {
+                let stem = &self.prefix[self.origin_depth + valid..];
+                OpaqueAbstractNodeRef(self.stem_node(stem).map_or(AbstractNodeRef::None, AbstractNodeRef::OwnedRc))
+            },
+            PrefixPos::PrefixOff { .. } => OpaqueAbstractNodeRef(AbstractNodeRef::None),
         }
     }
+    #[inline]
     fn get_focus_at<K: AsRef<[u8]>>(&self, path: K) -> OpaqueAbstractNodeRef<'_, V, A> {
-        let path = path.as_ref();
-        let Some(rest_prefix) = self.prefix_path_below_focus() else {
-            return OpaqueAbstractNodeRef(AbstractNodeRef::None)
-        };
-        if let Some(source_path) = path.strip_prefix(rest_prefix) {
-            //The location is the source's root or below it
-            self.source.get_focus_at(source_path)
-        } else if let Some(stem) = rest_prefix.strip_prefix(path) {
-            //The location is on the prefix, strictly above the source's root
-            OpaqueAbstractNodeRef(self.stem_node(stem).map_or(AbstractNodeRef::None, AbstractNodeRef::OwnedRc))
-        } else {
-            OpaqueAbstractNodeRef(AbstractNodeRef::None)
+        match self.position {
+            PrefixPos::Source => self.source.get_focus_at(path),
+            PrefixPos::Prefix { valid } => {
+                let path = path.as_ref();
+                let rest_prefix = &self.prefix[self.origin_depth + valid..];
+                let min_len = path.len().min(rest_prefix.len());
+                if path[..min_len] == rest_prefix[..min_len] {
+                    if path.len() >= rest_prefix.len() {
+                        //The location is the source's root or below it
+                        return self.source.get_focus_at(&path[rest_prefix.len()..]);
+                    }
+                    //The location is on the prefix, strictly above the source's root
+                    return OpaqueAbstractNodeRef(
+                        self.stem_node(&rest_prefix[path.len()..])
+                            .map_or(AbstractNodeRef::None, AbstractNodeRef::OwnedRc)
+                    );
+                }
+                OpaqueAbstractNodeRef(AbstractNodeRef::None)
+            },
+            PrefixPos::PrefixOff { .. } => OpaqueAbstractNodeRef(AbstractNodeRef::None),
         }
     }
+    #[inline]
     fn try_borrow_focus(&self) -> Option<OpaqueTrieNodeRef<'_, V, A>> {
         //The nodes along the prefix are not stored anywhere, so there is nothing to borrow
         if self.position.is_source() { self.source.try_borrow_focus() } else { None }
@@ -941,21 +1010,12 @@ impl<'prefix, 'a, V: Clone + Send + Sync + Unpin + 'a, Z, A: Allocator + 'a> Zip
     //A location on the prefix has no counterpart in the source, so the source's own `TrieRefT` can't
     // express it.  It is built as an owned trie instead, as in `get_trie_ref`
     type TrieRefT = TrieRef<'a, V, A>;
+    #[inline]
     fn trie_ref_at_path<K: AsRef<[u8]>>(&self, path: K) -> Self::TrieRefT {
-        let path = path.as_ref();
-        let Some(rest_prefix) = self.prefix_path_below_focus() else {
-            return TrieRefOwned::new_invalid_in(self.source.alloc()).into()
-        };
-        if let Some(source_path) = path.strip_prefix(rest_prefix) {
-            self.source.trie_ref_at_path(source_path).into()
-        } else if let Some(stem) = rest_prefix.strip_prefix(path) {
-            let root = self.source.path_exists().then(|| {
-                let child = self.source.trie_ref_at_path([]).into().get_focus().into_option();
-                self.wrap_stem_node(stem, child)
-            });
-            TrieRefOwned::new_with_node_and_val_in(root, None, self.source.alloc()).into()
-        } else {
-            TrieRefOwned::new_invalid_in(self.source.alloc()).into()
+        match self.position {
+            PrefixPos::Source => self.source.trie_ref_at_path(path).into(),
+            PrefixPos::Prefix { valid } => self.trie_ref_at_path_from_prefix(valid, path.as_ref()),
+            PrefixPos::PrefixOff { .. } => TrieRefBorrowed::new_invalid_in(self.source.alloc()).into(),
         }
     }
 }
