@@ -122,7 +122,12 @@ pub fn write_trie<C :Catamorphism<V> ,V: TrieValue>(
 
   let ctx = &mut context;
 
-  let Accumulator { max_len, val_count, paths_count, ..  } =
+  // The catamorphism hands `alg_f` the absolute `origin_path`, which begins with the path from the map's root
+  // to the root of the trie being written when `cata` is a zipper rooted below the map's root.  The length of
+  // that prefix is the depth of the last location the catamorphism visits, or jumps to, which is its root.
+  let mut cata_root_depth = 0;
+
+  let Accumulator { hash_idx : top_hash_idx, jump_sub_slice : top_jump_sub_slice, max_len, val_count, paths_count } =
   cata.into_cata_jumping_side_effect::<Result<Accumulator, std::io::Error>,_>(
     |bytemask, accumulators, jump_length, maybe_val, origin_path| {
       core::debug_assert!(bytemask.iter().count() == accumulators.len());
@@ -252,21 +257,26 @@ pub fn write_trie<C :Catamorphism<V> ,V: TrieValue>(
 
       acc1.jump_sub_slice.clear();
 
-      if origin_path.len() == jump_length {
-        acc1.hash_idx = maybe_make_path_node(ctx, origin_path, acc1.hash_idx)?;
-        Ok(acc1)
-      } else {
-        acc1.jump_sub_slice.extend_from_slice(&origin_path[origin_path.len()-jump_length..origin_path.len()]);
-        Ok(acc1)
-      }
-
-
+      // The bytes of the jump are kept for whichever node comes next above this one.  If the jump went all the
+      // way to the root there is no such node, and the path node is made once the catamorphism has returned
+      cata_root_depth = origin_path.len() - jump_length;
+      acc1.jump_sub_slice.extend_from_slice(&origin_path[cata_root_depth..origin_path.len()]);
+      Ok(acc1)
     }
   )?;
+
+  // The last jump ended at the root, so its bytes lead from the root to the topmost node
+  maybe_make_path_node(&mut context, &top_jump_sub_slice, top_hash_idx)?;
+  // `max_len` was taken from absolute paths
+  let max_len = max_len - cata_root_depth;
 
   let Ctx { entry: values, value_offsets, mut data_file, .. } = context;
 
   data_file.flush()?;
+  // A record that turned out to be a duplicate is rolled back by seeking to its start, for the next record to
+  // overwrite it.  If nothing as long as it was written afterwards, the end of it is still in the file.
+  let data_end = *value_offsets.last().unwrap();
+  data_file.get_ref().set_len(data_end)?;
   data_file.rewind()?;
 
   let compressed = offset_and_childmask_zero_compressor(&data_file.into_inner()?, &out_dir_path)?;
@@ -1572,6 +1582,114 @@ mod test {
       }
     });
     map_
+  }
+
+  /// Writes the trie below `rz` into its own scratch directory, and returns what each of the two
+  /// data files reads back as, along with the `MAX_PATH_LEN` from the metadata
+  #[cfg(not(miri))]
+  fn write_trie_round_trip(name : &str, rz : crate::zipper::ReadZipperUntracked<u64>)->([Vec<(Vec<u8>, u64)>; 2], usize) {
+    let dir = std::env::temp_dir().join(format!("pathmap-write-trie-test-{}-{name}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let serialized = write_trie(name, rz, |v, buf| { buf.extend_from_slice(&v.to_le_bytes()); ValueSlice::Encode(buf) }, &dir).unwrap();
+    let read_back = [&serialized.raw_data_path, &serialized.zeroes_compressed_data_path].map(|file| {
+      let map = deserialize_file(file, |bytes| u64::from_le_bytes(bytes.try_into().unwrap())).unwrap();
+      map.iter().map(|(path, v)| (path, *v)).collect::<Vec<_>>()
+    });
+    let meta = std::fs::read_to_string(&serialized.meta_path).unwrap();
+    let max_path_len = meta.lines().find_map(|line| line.trim().strip_prefix("\"MAX_PATH_LEN\"")).unwrap();
+    let max_path_len = max_path_len.trim_matches(|c: char| !c.is_ascii_digit()).parse().unwrap();
+
+    for file in [&serialized.raw_data_path, &serialized.zeroes_compressed_data_path, &serialized.meta_path] {
+      std::fs::remove_file(file).unwrap();
+    }
+    std::fs::remove_dir(&dir).unwrap();
+    (read_back, max_path_len)
+  }
+
+  /// The values below `prefix` in `map`, with their paths relative to `prefix`
+  #[cfg(not(miri))]
+  fn vals_below(map : &PathMap<u64>, prefix : &[u8])->Vec<(Vec<u8>, u64)> {
+    map.iter().filter_map(|(path, v)| path.strip_prefix(prefix).map(|rest| (rest.to_vec(), *v))).collect()
+  }
+
+  /// `write_trie` from a zipper rooted below the map's root writes the paths relative to the
+  /// zipper's root, without dropping the bytes that lead to the first branch or value
+  #[cfg(not(miri))]
+  #[test]
+  fn write_trie_from_zipper_below_map_root() {
+    //One value at the end of a straight path below the zipper's root
+    let mut map = PathMap::<u64>::new();
+    map.set_val_at([0u8, 0], 7);
+    let (read_back, max_path_len) = write_trie_round_trip("below_root_stem", map.read_zipper_at_path([0u8]));
+    assert_eq!(read_back, [vec![(vec![0u8], 7)], vec![(vec![0u8], 7)]]);
+    assert_eq!(max_path_len, 1);
+
+    //A straight path to a branch
+    let mut map = PathMap::<u64>::new();
+    map.set_val_at(b"prefix:stem-a", 1);
+    map.set_val_at(b"prefix:stem-b", 2);
+    map.set_val_at(b"other", 3);
+    let expected = vec![(b"stem-a".to_vec(), 1), (b"stem-b".to_vec(), 2)];
+    let (read_back, max_path_len) = write_trie_round_trip("below_root_branch", map.read_zipper_at_path(b"prefix:"));
+    assert_eq!(read_back, [expected.clone(), expected]);
+    assert_eq!(max_path_len, 6);
+
+    //A value and a branch right at the zipper's root
+    let mut map = PathMap::<u64>::new();
+    map.set_val_at([3u8, 4], 9);
+    map.set_val_at([3u8, 4, 0, 1], 7);
+    map.set_val_at([3u8, 4, 5, 2], 8);
+    map.set_val_at([3u8, 5], 1);
+    let expected = vec![(vec![], 9), (vec![0u8, 1], 7), (vec![5u8, 2], 8)];
+    let (read_back, max_path_len) = write_trie_round_trip("below_root_value", map.read_zipper_at_path([3u8, 4]));
+    assert_eq!(read_back, [expected.clone(), expected]);
+    assert_eq!(max_path_len, 2);
+
+    //Nothing below the zipper's root
+    let (read_back, max_path_len) = write_trie_round_trip("below_root_empty", map.read_zipper_at_path([7u8, 7]));
+    assert_eq!(read_back, [vec![], vec![]]);
+    assert_eq!(max_path_len, 0);
+  }
+
+  /// A record that is rolled back because it duplicates an earlier one must not leave its end
+  /// in the file when only shorter records follow it
+  #[cfg(not(miri))]
+  #[test]
+  fn write_trie_no_stale_tail_after_rollback() {
+    //The root's child mask equals the child mask of the node at [1], so the root's is rolled
+    // back, and the branch node record written in its place is shorter
+    let mut map = PathMap::<u64>::new();
+    map.set_val_at([1u8, 1], 5);
+    map.set_val_at([1u8, 2], 7);
+    map.set_val_at([2u8], 6);
+    let expected = vals_below(&map, &[]);
+    let (read_back, _) = write_trie_round_trip("stale_tail", map.read_zipper());
+    assert_eq!(read_back, [expected.clone(), expected]);
+  }
+
+  /// Random maps, written from the root and from random paths, read back as the values below
+  /// that path
+  #[cfg(not(miri))]
+  #[test]
+  fn write_trie_round_trip_random_maps() {
+    let mut state = 0x2545F4914F6CDD1Du64;
+    let mut next = move |bound : u64| {
+      state ^= state << 13; state ^= state >> 7; state ^= state << 17;
+      state % bound
+    };
+    for round in 0..200 {
+      let mut map = PathMap::<u64>::new();
+      for _ in 0..next(12) {
+        let path : Vec<u8> = (0..next(6)).map(|_| next(3) as u8).collect();
+        map.set_val_at(&path, next(4));
+      }
+      let prefix : Vec<u8> = (0..next(4)).map(|_| next(3) as u8).collect();
+      let expected = vals_below(&map, &prefix);
+      let (read_back, max_path_len) = write_trie_round_trip("random", map.read_zipper_at_path(&prefix));
+      assert_eq!(read_back, [expected.clone(), expected.clone()], "round {round}: {map:?} from {prefix:?}");
+      assert_eq!(max_path_len, expected.iter().map(|(path, _)| path.len()).max().unwrap_or(0), "round {round}: {map:?} from {prefix:?}");
+    }
   }
 }
 
