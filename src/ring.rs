@@ -533,10 +533,15 @@ pub trait Lattice {
     /// Indicates whether the lattice operations are idempotent for the purpose of
     /// evaluating algebraic operations on shared subtries.
     ///
-    /// If `IDEMPOTENT = true` the implementor is asserting that:
-    /// `pjoin(self) -> AlgebraicResult::Identity(SELF_IDENT | COUNTER_IDENT)`,
+    /// If `IDEMPOTENT = true` the implementor is asserting that joining or meeting a value with
+    /// itself gives that value back:
+    /// `pjoin(self) -> AlgebraicResult::Identity(_)`,
     /// `join_into(self) -> AlgebraicStatus::Identity`,
-    /// `pmeet(self) -> AlgebraicResult::Identity(SELF_IDENT | COUNTER_IDENT)`,
+    /// `pmeet(self) -> AlgebraicResult::Identity(_)`,
+    ///
+    /// The identity mask is not part of the assertion.  Both arguments are the result, so
+    /// `SELF_IDENT | COUNTER_IDENT` is the most precise mask, but an implementation may name only
+    /// one of them: the impls for `bool` and the integers answer `Identity(SELF_IDENT)`.
     ///
     /// WARNING! This constant is currently informational only.  The node-level and zipper
     /// algebra implementations do not yet consult it, so changing it has no effect
