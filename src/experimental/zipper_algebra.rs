@@ -529,7 +529,7 @@ where
         ZR: ZipperConcrete,
     {
         lhs.shared_node_id()
-            .is_some_and(|lsnid| rhs.shared_node_id().is_some_and(|rsnid| lsnid == rsnid))
+            .is_some_and(|lsnid| rhs.shared_node_id().is_some_and(|rsnid| lsnid.same_subtrie(&rsnid)))
     }
     // check for node-sharing first
     if check_sharing(lhs, rhs) {
@@ -749,7 +749,7 @@ where
     {
         lhs.shared_node_id().is_some_and(|lsnid| {
             mid.shared_node_id().is_some_and(|msnid| {
-                lsnid == msnid && rhs.shared_node_id().is_some_and(|rsnid| msnid == rsnid)
+                lsnid.same_subtrie(&msnid) && rhs.shared_node_id().is_some_and(|rsnid| msnid.same_subtrie(&rsnid))
             })
         })
     }
@@ -1036,9 +1036,9 @@ fn zipper_merge4<P, V, Z0, Z1, Z2, Z3, Out, A>(
     {
         z0.shared_node_id().is_some_and(|snid0| {
             z1.shared_node_id().is_some_and(|snid1| {
-                snid0 == snid1
+                snid0.same_subtrie(&snid1)
                     && z2.shared_node_id().is_some_and(|snid2| {
-                        snid1 == snid2 && z3.shared_node_id().is_some_and(|snid3| snid2 == snid3)
+                        snid1.same_subtrie(&snid2) && z3.shared_node_id().is_some_and(|snid3| snid2.same_subtrie(&snid3))
                     })
             })
         })
@@ -1681,7 +1681,7 @@ where
     {
         let mut iter = active_refs(zs, active).map(|z| z.shared_node_id());
         match iter.next() {
-            Some(Some(first)) => iter.all(|next| next.is_some_and(|snid| snid == first)),
+            Some(Some(first)) => iter.all(|next| next.is_some_and(|snid| snid.same_subtrie(&first))),
             _ => false,
         }
     }

@@ -1341,14 +1341,97 @@ pub trait ZipperAbsolutePath: ZipperPath {
     fn root_prefix_path(&self) -> &[u8];
 }
 
+/// Identifies the subtrie below a zipper's focus, see [ZipperConcrete::shared_node_id]
+///
+/// An id is the address of the node at the focus together with a `scope`, which says what continues
+/// below the node's own trie:
+///
+/// * `scope == 0`: nothing does.  The subtrie below the focus is the node's own subtrie, and the id
+///   means the same thing in every zipper.  Every zipper over a single trie reports this scope.
+/// * `scope != 0`: the zipper continues below the node's trie with something else, as a product zipper
+///   does with its following factors.  The scope numbers the continuations of the zipper that reported
+///   the id, so such an id only means something for that one zipper.
+///
+/// Two ids from the same zipper are equal if and only if they name the same node with the same
+/// continuation, so `==` and `Hash` are right for a cache kept during one traversal.  To compare the
+/// ids from two different zippers use [same_subtrie](Self::same_subtrie).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct NodeId {
+    addr: u64,
+    scope: u32,
+}
+
+impl NodeId {
+    /// The id of the node at `addr` with nothing continuing below its trie
+    #[inline]
+    pub const fn new(addr: u64) -> Self {
+        Self { addr, scope: 0 }
+    }
+    /// The address of the node
+    #[inline]
+    pub const fn addr(&self) -> u64 {
+        self.addr
+    }
+    /// The number of the continuation below the node's trie, `0` for none
+    #[inline]
+    pub const fn scope(&self) -> u32 {
+        self.scope
+    }
+    /// The same node with another continuation.  For zippers that compose other zippers, see
+    /// [ZipperConcrete::scope_count]
+    #[inline]
+    pub const fn with_scope(self, scope: u32) -> Self {
+        Self { addr: self.addr, scope }
+    }
+    /// Returns `true` if the ids, which may come from two different zippers, name the same subtrie
+    ///
+    /// That takes the same node with nothing continuing below it on both sides.  A `false` says nothing:
+    /// the subtries may still be equal.
+    #[inline]
+    pub const fn same_subtrie(&self, other: &Self) -> bool {
+        self.scope == 0 && other.scope == 0 && self.addr == other.addr
+    }
+}
+
+/// Lays out the scopes of a zipper that continues each of its parts with the parts after it, given the
+/// [scope_count](ZipperConcrete::scope_count) of each part in order.  Returns the offset to add to the
+/// scope of an id from each part, followed by the scope count of the whole.
+///
+/// The blocks of scopes are handed out from the last part backwards, each as wide as its part's count.
+/// So the last part keeps its scopes, as nothing follows it: a node of its that had no continuation
+/// still has none.  For parts with one scope each, the scope of a node is the number of parts that
+/// follow the one it was reached in, and that holds through any nesting.
+pub(crate) fn product_scope_offsets<I: IntoIterator<Item=u32>>(scope_counts: I) -> Box<[u32]> {
+    let mut offsets: Vec<u32> = scope_counts.into_iter().collect();
+    assert!(offsets.len() > 0, "a product has at least one factor");
+    let mut next_free = 0u32;
+    for offset in offsets.iter_mut().rev() {
+        let count = *offset;
+        *offset = next_free;
+        next_free = next_free.checked_add(count).expect("too many scopes in a product zipper");
+    }
+    offsets.push(next_free);
+    offsets.into_boxed_slice()
+}
+
+/// The end of the block of scopes that `offsets`, from [product_scope_offsets], gives to part `idx`:
+/// the ids from that part have scopes from its offset up to this
+#[cfg(debug_assertions)]
+pub(crate) fn product_scope_block_end(offsets: &[u32], idx: usize) -> u32 {
+    match idx {
+        0 => offsets[offsets.len() - 1],
+        idx => offsets[idx - 1],
+    }
+}
+
 /// Implemented on zippers that traverse in-memory trie structures, as opposed to virtual
 /// spaces or abstract projections.
 ///
 /// In some cases `ZipperConcrete` can be implemented on projection zippers, such as [ProductZipper],
 /// because it is composed of concrete tries
 pub trait ZipperConcrete {
-    /// Get an identifier unique to the node at the zipper's focus, if the zipper's focus is at the
-    /// root of a node in memory.  When zipper's focus is inside of a node, returns `None`.
+    /// Get an identifier unique to the subtrie below the zipper's focus, if the zipper's focus is at
+    /// the root of a node in memory.  When zipper's focus is inside of a node, returns `None`.
     ///
     /// NOTE: The returned value is not a logical hash of the contents, but is based on
     /// the node's memory address.  Therefore it is not stable across runs and can't be
@@ -1356,8 +1439,18 @@ pub trait ZipperConcrete {
     /// change when the content of the node is modified.
     ///
     /// However when returned identifiers are equal it means the zipper has arrived at the same node
-    /// in memory, even if it got there via different parent paths through the trie.
-    fn shared_node_id(&self) -> Option<u64>;
+    /// in memory with the same trie below it, even if it got there via different parent paths through
+    /// the trie.  See [NodeId] for what may be compared with what.
+    fn shared_node_id(&self) -> Option<NodeId>;
+
+    /// The number of different [scopes](NodeId::scope) this zipper reports: every id it returns has a
+    /// scope below this.  It does not change during the life of the zipper.
+    ///
+    /// A zipper over one trie has the one scope `0`, which is the default.  A zipper that wraps another
+    /// and passes its ids on must pass this on as well.  A zipper that continues one zipper with others,
+    /// like a product zipper, gives each of them a block of scopes of its own.
+    #[inline]
+    fn scope_count(&self) -> u32 { 1 }
 
     /// Returns `true` if the zipper's focus is at a location that may be accessed via two or
     /// more distinct paths
@@ -1516,7 +1609,8 @@ macro_rules! zipper_impl_lens {
         fn trie_ref_at_path<K: AsRef<[u8]>>(&$s, path: K) -> Self::TrieRefT { $e.trie_ref_at_path(path) }
     };
     (ZipperConcrete $s: ident => $e:expr) => {
-        #[inline] fn shared_node_id(&$s) -> Option<u64> { $e.shared_node_id() }
+        #[inline] fn shared_node_id(&$s) -> Option<NodeId> { $e.shared_node_id() }
+        #[inline] fn scope_count(&$s) -> u32 { $e.scope_count() }
         #[inline] fn is_shared(&$s) -> bool { $e.is_shared() }
     };
     (ZipperPathBuffer $s: ident => $e:expr) => {
@@ -2876,7 +2970,7 @@ pub(crate) mod read_zipper_core {
 
     impl<V: Clone + Send + Sync + Unpin, A: Allocator> ZipperConcrete for ReadZipperCore<'_, '_, V, A> {
         #[inline]
-        fn shared_node_id(&self) -> Option<u64> {
+        fn shared_node_id(&self) -> Option<NodeId> {
             read_zipper_shared_node_id(self)
         }
         #[inline]
@@ -2896,7 +2990,7 @@ pub(crate) mod read_zipper_core {
     }
 
     #[inline]
-    pub(crate) fn read_zipper_shared_node_id<'a, V: Clone + Send + Sync + 'a, A: Allocator + 'a, Z: Zipper + ZipperReadOnlyPriv<'a, V, A> + ZipperConcrete>(zipper: &Z) -> Option<u64> {
+    pub(crate) fn read_zipper_shared_node_id<'a, V: Clone + Send + Sync + 'a, A: Allocator + 'a, Z: Zipper + ZipperReadOnlyPriv<'a, V, A> + ZipperConcrete>(zipper: &Z) -> Option<NodeId> {
         let (node, key, value) = zipper.borrow_raw_parts();
         if !zipper.is_shared() || !key.is_empty() || value.is_some() {
             // TODO(igorm): Currently values associated with a nodes that can be shared
@@ -2909,7 +3003,7 @@ pub(crate) mod read_zipper_core {
             // https://discord.com/channels/@me/1215835387432271922/1352463443541754068
             return None
         }
-        Some(node.shared_node_id())
+        Some(NodeId::new(node.shared_node_id()))
     }
 
     //GOAT.  Need to add `to_first_val` method that moves the zipper to the root, and if the root contains a
