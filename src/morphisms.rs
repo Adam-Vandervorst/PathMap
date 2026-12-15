@@ -598,7 +598,7 @@ fn ascend_to_fork<'a, Z, V: 'a, W, Err, AlgF, const JUMPING: bool>(z: &mut Z,
 struct StackFrame {
     child_idx: u16,
     child_cnt: u16,
-    child_addr: Option<u64>,
+    child_addr: Option<NodeId>,
 }
 
 impl StackFrame {
@@ -697,7 +697,7 @@ pub(crate) trait CacheStrategy<W> {
 
     /// Insert a value to cache
     #[inline(always)]
-    fn insert(cache: &mut HashMap<u64, W>, addr: Option<u64>, cur_w: &W) {
+    fn insert(cache: &mut HashMap<NodeId, W>, addr: Option<NodeId>, cur_w: &W) {
         // Do nothing if caching is disabled
         if !Self::CACHING {
             return;
@@ -709,7 +709,7 @@ pub(crate) trait CacheStrategy<W> {
 
     /// Get a value from cache
     #[inline(always)]
-    fn get(cache: &HashMap<u64, W>, addr: Option<u64>) -> Option<W> {
+    fn get(cache: &HashMap<NodeId, W>, addr: Option<NodeId>) -> Option<W> {
         // Do nothing if caching is disabled
         if !Self::CACHING {
             return None;
@@ -753,7 +753,7 @@ pub(crate) fn into_cata_cached_body<'a, Z, V: 'a, W, E, AlgF, Cache, const JUMPI
 
     let mut stack = Stack::new();
     let mut children = Vec::<W>::new();
-    let mut cache = HashMap::<u64, W>::new();
+    let mut cache = HashMap::<NodeId, W>::new();
     stack.push_state(&zipper);
     'outer: loop {
         let frame_mut = stack.last_mut()
@@ -853,7 +853,7 @@ fn into_cata_jumping_naive<'a, Z, V: 'a, W, E, AlgF, Cache, const JUMPING: bool>
     let child_mask = ByteMask::from(z.child_mask());
     let child_count = child_mask.count_bits();
     let mut children = Vec::<W>::with_capacity(child_count);
-    let mut cache = HashMap::<u64, W>::new();
+    let mut cache = HashMap::<NodeId, W>::new();
     let path = z.path().to_vec();
     for ii in 0..child_count {
         let descended = z.descend_indexed_byte(ii);
