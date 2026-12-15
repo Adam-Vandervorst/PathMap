@@ -3215,7 +3215,10 @@ pub(crate) mod read_zipper_core {
             if key.len() > 0 {
                 self.focus_node.node_get_val(key)
             } else {
-                if let Some((parent, _iter_tok, _prefix_offset)) = self.ancestors.last() {
+                //A parent node holds the value under the key that leads to the focus node.  When that
+                // key is empty, the focus node sits on top of the node at the zipper's root: the root
+                // of a product zipper's next factor, over a root without children
+                if let Some((parent, _iter_tok, _prefix_offset)) = self.ancestors.last().filter(|_| self.parent_key().len() > 0) {
                     parent.node_get_val(self.parent_key())
                 } else {
                     //NOTE: It's true that we shouldn't have ZipperReadOnlyValues implemented on a type that comes from a ZipperHead, but
@@ -3571,7 +3574,8 @@ pub(crate) mod read_zipper_core {
             if key.len() > 0 {
                 self.focus_node.node_contains_val(key)
             } else {
-                if let Some((parent, _iter_tok, _prefix_offset)) = self.ancestors.last() {
+                //See `get_val` about the empty parent key
+                if let Some((parent, _iter_tok, _prefix_offset)) = self.ancestors.last().filter(|_| self.parent_key().len() > 0) {
                     parent.node_contains_val(self.parent_key())
                 } else {
                     self.root_val.is_some()

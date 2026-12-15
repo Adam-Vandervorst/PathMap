@@ -36,18 +36,25 @@ impl<'trie, PrimaryZ, SecondaryZ, V, C, F : Clone + for <'a> FnOnce(C, &'a [u8],
         SecondaryZ: ZipperMoving,
 {
     /// Creates a new `DependentProductZipperG` from the provided enroll function
+    ///
+    /// `enroll` is called with the path so far and the number of factors entered, each time the
+    /// focus arrives at the end of a path in the factors entered so far.  That includes the root of
+    /// a primary without children, at creation, and the root of a factor that has nothing below it,
+    /// right after `enroll` returned that factor.  `enroll` ends the product by returning `None`.
     pub fn new_enroll(primary: PrimaryZ, enroll_payload: C, enroll: F) -> Self
         where
             PrimaryZ: ZipperValues<V>
     {
-        Self {
+        let mut new_zipper = Self {
             factor_paths: Vec::new(),
             primary: primary,
             secondary: vec![],
             enroll_payload: Some(enroll_payload),
             enroll,
             _marker: core::marker::PhantomData,
-        }
+        };
+        new_zipper.enter_factors();
+        new_zipper
     }
 
     /// Returns the index of the factor containing the `DependentProductZipperG` focus
@@ -107,19 +114,21 @@ impl<'trie, PrimaryZ, SecondaryZ, V, C, F : Clone + for <'a> FnOnce(C, &'a [u8],
     }
 
     /// Enter factors at current location if we're on the end of the factor's path
+    ///
+    /// A factor with nothing below its root is at the end of its path as soon as it is entered, so
+    /// the factor after it is entered at the same location
     fn enter_factors(&mut self) -> bool {
         let len = self.depth();
-        // enter the next factor if we can
+        // enter the next factors while we can
         let mut entered = false;
-        if self.is_path_end() {
+        while self.is_path_end() {
             // this clone is hideous, but I don't remember how to get rid of it
             let (payload, ret) = self.enroll.clone()(self.enroll_payload.take().unwrap(), self.path() as _, self.secondary.len());
             let _ = self.enroll_payload.insert(payload);
-            if let Some(nz) = ret {
-                self.factor_paths.push(len);
-                self.secondary.push(nz);
-                entered = true;
-            }
+            let Some(nz) = ret else { break };
+            self.factor_paths.push(len);
+            self.secondary.push(nz);
+            entered = true;
         }
         entered
     }
@@ -127,6 +136,13 @@ impl<'trie, PrimaryZ, SecondaryZ, V, C, F : Clone + for <'a> FnOnce(C, &'a [u8],
     /// A combination between `ascend_until` and `ascend_until_branch`.
     /// if `allow_stop_on_val` is `true`, behaves as `ascend_until`
     fn ascend_cond(&mut self, allow_stop_on_val: bool) -> usize {
+        let ascended = self.ascend_cond_within_factors(allow_stop_on_val);
+        //The factors entered at the starting location were left to ascend.  If the zipper is still
+        // there, or at another end of a path, enter them again
+        self.enter_factors();
+        ascended
+    }
+    fn ascend_cond_within_factors(&mut self, allow_stop_on_val: bool) -> usize {
         let mut plen = self.depth();
         let mut ascended = 0;
         loop {
@@ -146,7 +162,9 @@ impl<'trie, PrimaryZ, SecondaryZ, V, C, F : Clone + for <'a> FnOnce(C, &'a [u8],
                 plen -= delta;
                 self.primary.ascend(delta);
                 ascended += delta;
-                if delta > 0 && (self.child_count() != 1 || (allow_stop_on_val && self.is_val())) {
+                //A factor's root without children is the root of a factor with nothing below it,
+                // where the ascent started from a path that doesn't exist.  It's no branch
+                if delta > 0 && (self.child_count() > 1 || (allow_stop_on_val && self.is_val())) {
                     return ascended;
                 }
             } else {
@@ -356,6 +374,7 @@ impl<'trie, PrimaryZ, SecondaryZ, V, C, F : Clone + for <'a> FnOnce(C, &'a [u8],
         self.factor_paths.clear();
         self.secondary.clear();
         self.primary.reset();
+        self.enter_factors();
     }
     fn val_count(&self) -> usize {
         unimplemented!("method will probably get removed")
@@ -447,10 +466,14 @@ impl<'trie, PrimaryZ, SecondaryZ, V, C, F : Clone + for <'a> FnOnce(C, &'a [u8],
                 self.primary.ascend(delta);
                 remaining -= delta;
             } else {
-                return (steps - remaining) + self.primary.ascend(remaining);
+                remaining -= self.primary.ascend(remaining);
+                break
             }
         }
-        steps
+        //The factors entered at the starting location were left to ascend.  If the zipper couldn't
+        // move from there, as at the root, enter them again
+        self.enter_factors();
+        steps - remaining
     }
     #[inline]
     fn ascend_byte(&mut self) -> bool {

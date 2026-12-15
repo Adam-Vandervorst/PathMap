@@ -65,7 +65,9 @@ impl<'factor_z, 'trie, V: Clone + Send + Sync + Unpin, A: Allocator> ProductZipp
             source_zippers.push(Box::new(other_z));
         }
 
-        Self{z: core_z, factor_paths: Vec::with_capacity(secondaries.len()), secondaries, source_zippers}
+        let mut new_zipper = Self{z: core_z, factor_paths: Vec::with_capacity(secondaries.len()), secondaries, source_zippers};
+        new_zipper.ensure_descend_next_factor();
+        new_zipper
     }
     /// Creates a new `ProductZipper` from a single zipper, with the expectation that more zippers
     /// will be added using [new_factors](Self::new_factors)
@@ -100,6 +102,7 @@ impl<'factor_z, 'trie, V: Clone + Send + Sync + Unpin, A: Allocator> ProductZipp
             self.secondaries.push(trie_ref);
             self.source_zippers.push(Box::new(other_z));
         }
+        self.ensure_descend_next_factor();
     }
     /// Reserves a path buffer of at least `len` bytes.  Will never shrink the path buffer
     /// NOTE, this doesn't offer any value over the standard `reserve_buffers` method which is now implemented
@@ -113,39 +116,58 @@ impl<'factor_z, 'trie, V: Clone + Send + Sync + Unpin, A: Allocator> ProductZipp
     fn has_next_factor(&mut self) -> bool {
         self.factor_paths.len() < self.secondaries.len()
     }
+    /// Enters the next factor at the focus, which must be the end of a path in the factors entered
+    /// so far.  A factor with nothing below its root adds no path, so its own root is the end of a
+    /// path too, and the factor after it is entered at the same focus
     fn enroll_next_factor(&mut self) {
-        //If there is a `_secondary_root_val`, it lands at the same path as the value where the
-        // paths are joined.  And the value from the earlier zipper takes precedence
-        let (secondary_root, partial_path, _secondary_root_val) = self.secondaries[self.factor_paths.len()].borrow_raw_parts();
+        loop {
+            //If there is a `_secondary_root_val`, it lands at the same path as the value where the
+            // paths are joined.  And the value from the earlier zipper takes precedence
+            let (secondary_root, partial_path, _secondary_root_val) = self.secondaries[self.factor_paths.len()].borrow_raw_parts();
 
-        //SAFETY: We won't drop the `secondaries` vec until we're done with the stack of node references
-        let secondary_root: TaggedNodeRef<'trie, V, A> = unsafe{ core::mem::transmute(secondary_root) };
+            //SAFETY: We won't drop the `secondaries` vec until we're done with the stack of node references
+            let secondary_root: TaggedNodeRef<'trie, V, A> = unsafe{ core::mem::transmute(secondary_root) };
 
-        //TODO! Dealing with hidden root path in a secondary factor is very nasty.  I'm going to punt
-        // on handling this until we move this feature out of the experimental stage.
-        //See "WARNING" in ProductZipper creation methods
-        assert_eq!(partial_path.len(), 0);
+            //TODO! Dealing with hidden root path in a secondary factor is very nasty.  I'm going to punt
+            // on handling this until we move this feature out of the experimental stage.
+            //See "WARNING" in ProductZipper creation methods
+            assert_eq!(partial_path.len(), 0);
 
-        self.z.deregularize();
-        self.z.push_node(secondary_root);
-        self.factor_paths.push(self.depth());
+            self.factor_paths.push(self.depth());
+
+            //Only the last factor entered at a depth has its root on the node stack.  The value at
+            // the focus is looked up in the node below the top one, and that must stay the node of
+            // the factor the path came through
+            if secondary_root.node_is_empty() && self.has_next_factor() {
+                continue
+            }
+            self.z.deregularize();
+            self.z.push_node(secondary_root);
+            break
+        }
     }
-    /// Internal method to descend across the boundary between two factor zippers if the focus is on a value
+    /// Internal method to descend across the boundary between two factor zippers if the focus is the
+    /// end of a path in the factors entered so far
     ///
     /// The ProductZipper's internal representation can be a bit tricky.  See the documentation on
     /// `product_zipper_test4` for more discussion.
     #[inline]
     fn ensure_descend_next_factor(&mut self) {
+        //After a factor is entered the focus either has children or there is no next factor, so
+        // this can't enter the same factor twice
         if self.factor_paths.len() < self.secondaries.len() && self.z.child_count() == 0 && self.z.path_exists() {
-
-            //We don't want to push the same factor on the stack twice
-            if let Some(factor_path_len) = self.factor_paths.last() {
-                if *factor_path_len == self.depth() {
-                    return
-                }
-            }
-
             self.enroll_next_factor();
+        }
+    }
+    /// Internal method to leave every factor that was entered at the focus, ahead of moving sideways
+    #[inline]
+    fn exit_factors_at_focus(&mut self) {
+        if self.factor_paths.last().cloned() == Some(self.depth()) {
+            while self.factor_paths.last().cloned() == Some(self.depth()) {
+                self.factor_paths.pop();
+            }
+            self.z.deregularize();
+            self.z.regularize();
         }
     }
     /// Internal method to make sure `self.factor_paths` is correct after an ascend method
@@ -157,6 +179,11 @@ impl<'factor_z, 'trie, V: Clone + Send + Sync + Unpin, A: Allocator> ProductZipp
             } else {
                 break
             }
+        }
+        //Arriving at its root, the inner zipper drops every node above its own root node, and with
+        // them the root of a factor that was entered there
+        if self.z.depth() == 0 && self.factor_paths.len() > 0 {
+            self.reset();
         }
     }
 }
@@ -172,7 +199,8 @@ impl<'trie, V: Clone + Send + Sync + Unpin + 'trie, A: Allocator + 'trie> Zipper
     }
     fn reset(&mut self) {
         self.factor_paths.clear();
-        self.z.reset()
+        self.z.reset();
+        self.ensure_descend_next_factor();
     }
     fn val_count(&self) -> usize {
         debug_assert!(self.focus_factor() == self.factor_count() - 1);
@@ -213,7 +241,8 @@ impl<'trie, V: Clone + Send + Sync + Unpin + 'trie, A: Allocator + 'trie> Zipper
             self.z.descend_to(&k[descended..]);
             return false
         }
-        true
+        //An empty `k` doesn't move the zipper, and the focus may be at a path that doesn't exist
+        k.len() > 0 || self.z.path_exists()
     }
     #[inline]
     fn descend_to_byte(&mut self, k: u8) {
@@ -267,24 +296,16 @@ impl<'trie, V: Clone + Send + Sync + Unpin + 'trie, A: Allocator + 'trie> Zipper
     }
     fn to_next_sibling_byte(&mut self) -> Option<u8> {
         if self.depth() == 0 { return None }
-        //Stepping sideways leaves a factor entered at this depth.
-        if self.factor_paths.last().cloned() == Some(self.depth()) {
-            self.factor_paths.pop();
-            self.z.deregularize();
-            self.z.regularize();
-        }
+        //Stepping sideways leaves the factors entered at this depth.
+        self.exit_factors_at_focus();
         let moved = self.z.to_next_sibling_byte();
         self.ensure_descend_next_factor();
         moved
     }
     fn to_prev_sibling_byte(&mut self) -> Option<u8> {
         if self.depth() == 0 { return None }
-        //Stepping sideways leaves a factor entered at this depth.
-        if self.factor_paths.last().cloned() == Some(self.depth()) {
-            self.factor_paths.pop();
-            self.z.deregularize();
-            self.z.regularize();
-        }
+        //Stepping sideways leaves the factors entered at this depth.
+        self.exit_factors_at_focus();
         let moved = self.z.to_prev_sibling_byte();
         self.ensure_descend_next_factor();
         moved
@@ -433,12 +454,14 @@ impl<'trie, PrimaryZ, SecondaryZ, V> ProductZipperG<'trie, PrimaryZ, SecondaryZ,
             PrimaryZ: ZipperValues<V>,
             SecondaryZ: ZipperValues<V>,
     {
-        Self {
+        let mut new_zipper = Self {
             factor_paths: Vec::new(),
             primary,
             secondary: other_zippers.into_iter().collect(),
             _marker: core::marker::PhantomData,
-        }
+        };
+        new_zipper.enter_factors();
+        new_zipper
     }
 
     /// Actual focus factor calculation.
@@ -474,11 +497,14 @@ impl<'trie, PrimaryZ, SecondaryZ, V> ProductZipperG<'trie, PrimaryZ, SecondaryZ,
     }
 
     /// Enter factors at current location if we're on the end of the factor's path
+    ///
+    /// A factor with nothing below its root is at the end of its path as soon as it is entered, so
+    /// the factor after it is entered at the same location
     fn enter_factors(&mut self) -> bool {
         let len = self.depth();
-        // enter the next factor if we can
+        // enter the next factors while we can
         let mut entered = false;
-        if self.factor_paths.len() < self.secondary.len() && self.is_path_end() {
+        while self.factor_paths.len() < self.secondary.len() && self.is_path_end() {
             self.factor_paths.push(len);
             entered = true;
         }
@@ -488,6 +514,13 @@ impl<'trie, PrimaryZ, SecondaryZ, V> ProductZipperG<'trie, PrimaryZ, SecondaryZ,
     /// A combination between `ascend_until` and `ascend_until_branch`.
     /// if `allow_stop_on_val` is `true`, behaves as `ascend_until`
     fn ascend_cond(&mut self, allow_stop_on_val: bool) -> usize {
+        let ascended = self.ascend_cond_within_factors(allow_stop_on_val);
+        //The factors entered at the starting location were left to ascend.  If the zipper is still
+        // there, or at another end of a path, enter them again
+        self.enter_factors();
+        ascended
+    }
+    fn ascend_cond_within_factors(&mut self, allow_stop_on_val: bool) -> usize {
         let mut plen = self.depth();
         let mut ascended = 0;
         loop {
@@ -506,7 +539,9 @@ impl<'trie, PrimaryZ, SecondaryZ, V> ProductZipperG<'trie, PrimaryZ, SecondaryZ,
                 plen -= delta;
                 self.primary.ascend(delta);
                 ascended += delta;
-                if delta > 0 && (self.child_count() != 1 || (allow_stop_on_val && self.is_val())) {
+                //A factor's root without children is the root of a factor with nothing below it,
+                // where the ascent started from a path that doesn't exist.  It's no branch
+                if delta > 0 && (self.child_count() > 1 || (allow_stop_on_val && self.is_val())) {
                     return ascended;
                 }
             } else {
@@ -718,6 +753,7 @@ impl<'trie, PrimaryZ, SecondaryZ, V> ZipperMoving for ProductZipperG<'trie, Prim
             secondary.reset();
         }
         self.primary.reset();
+        self.enter_factors();
     }
     #[inline]
     fn val_count(&self) -> usize {
@@ -810,10 +846,14 @@ impl<'trie, PrimaryZ, SecondaryZ, V> ZipperMoving for ProductZipperG<'trie, Prim
                 self.primary.ascend(delta);
                 remaining -= delta;
             } else {
-                return (steps - remaining) + self.primary.ascend(remaining);
+                remaining -= self.primary.ascend(remaining);
+                break
             }
         }
-        steps
+        //The factors entered at the starting location were left to ascend.  If the zipper couldn't
+        // move from there, as at the root, enter them again
+        self.enter_factors();
+        steps - remaining
     }
     #[inline]
     fn ascend_byte(&mut self) -> bool {
@@ -884,17 +924,11 @@ impl<'trie, V: Clone + Send + Sync + Unpin, A: Allocator> ZipperProduct for Prod
         self.secondaries.len() + 1
     }
     fn focus_factor(&self) -> usize {
-        match self.factor_paths.last() {
-            Some(factor_path_len) => {
-                let factor_idx = self.factor_paths.len();
-                if *factor_path_len < self.depth() {
-                    factor_idx
-                } else {
-                    factor_idx - 1
-                }
-            },
-            None => 0
-        }
+        //The factors entered at the focus don't contain it: the focus is the end of a path in the
+        // factor before them, and there can be several when a factor has nothing below its root
+        let depth = self.depth();
+        let entered_at_focus = self.factor_paths.iter().rev().take_while(|start| **start == depth).count();
+        self.factor_paths.len() - entered_at_focus
     }
     fn path_indices(&self) -> &[usize] {
         &self.factor_paths
@@ -973,6 +1007,139 @@ mod tests {
             // --- START OF MACRO GENERATED MOD ---
             pub mod $mod {
                 use super::*;
+    /// Every location of the product, in the order `to_next_step` visits them, with what the
+    /// zipper says there
+    fn walk<Z: ZipperIteration + ZipperPath>(mut z: Z) -> Vec<(Vec<u8>, bool, bool, ByteMask)> {
+        let mut seen = vec![];
+        loop {
+            seen.push((z.path().to_vec(), z.path_exists(), z.is_val(), z.child_mask()));
+            assert!(seen.len() < 1000, "the walk doesn't end");
+            if !z.to_next_step() { break }
+        }
+        seen
+    }
+
+    /// A primary with nothing below its root ends at its root, so the next factor starts there.
+    /// That holds for a new zipper, after `reset`, and after moves that leave the zipper at the root
+    #[test]
+    fn enters_factor_at_childless_primary_root() {
+        let primary = PathMap::<()>::new();
+        let secondary = PathMap::from_iter([(b"xy".as_slice(), ()), (b"z".as_slice(), ())]);
+        $convert!(primary);
+        $convert!(secondary);
+        let expected = walk(secondary.read_zipper());
+        assert_eq!(expected.len(), 4);
+
+        let mut pz = $ProductZipper::new(primary.read_zipper(), [secondary.read_zipper()]);
+        assert_eq!(pz.child_mask(), ByteMask::from_iter([b'x', b'z']));
+        assert_eq!(pz.child_count(), 2);
+        assert_eq!(walk($ProductZipper::new(primary.read_zipper(), [secondary.read_zipper()])), expected);
+
+        //Moves that stay at the root
+        pz.descend_to(b"");
+        assert_eq!(pz.child_count(), 2);
+        assert_eq!(pz.ascend(3), 0);
+        assert_eq!(pz.child_count(), 2);
+        assert!(!pz.ascend_byte());
+        assert_eq!(pz.ascend_until(), 0);
+        assert_eq!(pz.ascend_until_branch(), 0);
+        assert_eq!(pz.to_next_sibling_byte(), None);
+        assert_eq!(pz.child_mask(), ByteMask::from_iter([b'x', b'z']));
+
+        //Moves that leave the root and come back
+        assert_eq!(pz.descend_first_byte(), Some(b'x'));
+        assert_eq!(pz.path(), b"x");
+        assert!(pz.path_exists());
+        assert_eq!(pz.child_mask(), ByteMask::from_iter([b'y']));
+        assert_eq!(pz.to_next_sibling_byte(), Some(b'z'));
+        assert_eq!(pz.ascend(1), 1);
+        assert_eq!(pz.child_count(), 2);
+        pz.descend_to(b"xy");
+        assert!(pz.path_exists());
+        assert_eq!(pz.ascend_until(), 2);
+        assert_eq!(pz.child_count(), 2);
+        pz.descend_to(b"xyq");
+        assert!(!pz.path_exists());
+        assert_eq!(pz.ascend(3), 3);
+        assert_eq!(pz.child_count(), 2);
+        pz.descend_to(b"xyq");
+        assert_eq!(pz.ascend_until_branch(), 3);
+        assert_eq!(pz.child_count(), 2);
+        pz.descend_to(b"xyq");
+        pz.reset();
+        assert_eq!(pz.path(), b"");
+        assert_eq!(pz.child_mask(), ByteMask::from_iter([b'x', b'z']));
+        assert_eq!(pz.descend_to_existing(b"zq"), 1);
+        pz.reset();
+        assert!(pz.to_next_val());
+        assert_eq!(pz.path(), b"xy");
+    }
+
+    /// A factor with nothing below its root adds no path: the product is the same as without it,
+    /// wherever the factor is in the list
+    #[test]
+    fn empty_factor_adds_nothing() {
+        let empty = PathMap::<()>::new();
+        let a = PathMap::from_iter([(b"a".as_slice(), ()), (b"bb".as_slice(), ())]);
+        let c = PathMap::from_iter([(b"c".as_slice(), ()), (b"dd".as_slice(), ())]);
+        $convert!(empty);
+        $convert!(a);
+        $convert!(c);
+        let expected = walk($ProductZipper::new(a.read_zipper(), [c.read_zipper()]));
+        assert_eq!(expected.iter().filter(|(_, _, is_val, _)| *is_val).count(), 6);
+
+        assert_eq!(walk($ProductZipper::new(a.read_zipper(), [empty.read_zipper(), c.read_zipper()])), expected, "in the middle");
+        assert_eq!(walk($ProductZipper::new(empty.read_zipper(), [a.read_zipper(), c.read_zipper()])), expected, "first");
+        assert_eq!(walk($ProductZipper::new(a.read_zipper(), [c.read_zipper(), empty.read_zipper()])), expected, "last");
+        assert_eq!(walk($ProductZipper::new(a.read_zipper(), [empty.read_zipper(), empty.read_zipper(), c.read_zipper()])), expected, "twice in the middle");
+        assert_eq!(walk($ProductZipper::new(empty.read_zipper(), [empty.read_zipper(), a.read_zipper(), empty.read_zipper(), c.read_zipper(), empty.read_zipper()])), expected, "everywhere");
+
+        //The factor after the empty one is there on arrival, by every way of arriving
+        let mut pz = $ProductZipper::new(a.read_zipper(), [empty.read_zipper(), c.read_zipper()]);
+        pz.descend_to(b"a");
+        assert_eq!(pz.child_mask(), ByteMask::from_iter([b'c', b'd']));
+        pz.descend_to(b"dd");
+        assert!(pz.path_exists());
+        assert!(pz.is_val());
+        assert_eq!(pz.ascend(2), 2);
+        assert_eq!(pz.child_mask(), ByteMask::from_iter([b'c', b'd']));
+        assert_eq!(pz.to_next_sibling_byte(), Some(b'b'));
+        assert_eq!(pz.child_mask(), ByteMask::from_iter([b'b']));
+        assert_eq!(pz.to_prev_sibling_byte(), Some(b'a'));
+        assert_eq!(pz.child_mask(), ByteMask::from_iter([b'c', b'd']));
+        pz.reset();
+        assert_eq!(pz.descend_to_existing(b"bbdd"), 4);
+        assert!(pz.is_val());
+        assert_eq!(pz.ascend_until(), 2);
+        assert_eq!(pz.path(), b"bb");
+        assert_eq!(pz.child_count(), 2);
+        pz.reset();
+        assert!(pz.descend_to_existing_byte(b'a'));
+        assert_eq!(pz.child_count(), 2);
+        pz.reset();
+        pz.descend_to_byte(b'a');
+        assert_eq!(pz.child_count(), 2);
+        pz.reset();
+        assert_eq!(pz.descend_indexed_byte(0), Some(b'a'));
+        assert_eq!(pz.child_count(), 2);
+    }
+
+    /// `descend_to_check` with an empty path doesn't move, and says whether the focus exists
+    #[test]
+    fn descend_to_check_empty_path() {
+        let primary = PathMap::from_iter([(b"a".as_slice(), ())]);
+        let secondary = PathMap::from_iter([(b"bc".as_slice(), ())]);
+        $convert!(primary);
+        $convert!(secondary);
+        let mut pz = $ProductZipper::new(primary.read_zipper(), [secondary.read_zipper()]);
+        assert!(pz.descend_to_check(b""));
+        assert!(pz.descend_to_check(b"ab"));
+        assert!(pz.descend_to_check(b""));
+        assert!(!pz.descend_to_check(b"q"));
+        assert!(!pz.descend_to_check(b""));
+        assert_eq!(pz.path(), b"abq");
+    }
+
     #[test]
     fn does_not_enter_factor_at_nonexistent_path() {
         let primary = PathMap::from_iter([(b"a".as_slice(), ())]);
@@ -1938,6 +2105,50 @@ mod tests {
             }
             // --- END OF MACRO GENERATED MOD ---
         };
+    }
+
+    /// A primary that is only a root value has nothing below its root, so the next factor starts at
+    /// the root.  The root keeps the primary's value, and the factor's own root value isn't seen
+    #[test]
+    fn product_zipper_root_value_only_primary() {
+        let mut primary = PathMap::<u64>::new();
+        primary.set_val_at(b"", 1);
+        let mut secondary = PathMap::<u64>::new();
+        secondary.set_val_at(b"", 2);
+        secondary.set_val_at(b"x", 3);
+
+        macro_rules! check {
+            ($pz:expr) => {
+                let mut pz = $pz;
+                for _ in 0..2 {
+                    assert_eq!(pz.child_mask(), ByteMask::from_iter([b'x']));
+                    assert_eq!(pz.val(), Some(&1));
+                    assert!(pz.is_val());
+                    assert_eq!(pz.focus_factor(), 0);
+                    assert_eq!(pz.descend_first_byte(), Some(b'x'));
+                    assert_eq!(pz.val(), Some(&3));
+                    assert_eq!(pz.focus_factor(), 1);
+                    assert!(pz.ascend_byte());
+                    assert_eq!(pz.val(), Some(&1));
+                    assert_eq!(pz.child_count(), 1);
+                    assert!(pz.to_next_val());
+                    assert_eq!(pz.path(), b"x");
+                    assert!(!pz.to_next_val());
+                    pz.reset();
+                }
+            };
+        }
+        check!(ProductZipper::new(primary.read_zipper(), [secondary.read_zipper()]));
+        check!(ProductZipperG::new(primary.read_zipper(), [secondary.read_zipper()]));
+        let mut with_factors_added = ProductZipper::new_with_primary(primary.read_zipper());
+        assert_eq!(with_factors_added.child_count(), 0);
+        with_factors_added.new_factors([secondary.read_zipper()]);
+        check!(with_factors_added);
+
+        //A primary rooted at a leaf, inside a node
+        let primary = PathMap::<u64>::from_iter([(b"abc".as_slice(), 1)]);
+        check!(ProductZipper::new(primary.read_zipper_at_path(b"abc"), [secondary.read_zipper()]));
+        check!(ProductZipperG::new(primary.read_zipper_at_path(b"abc"), [secondary.read_zipper()]));
     }
 
     macro_rules! noop { ($x:ident) => {}; (*$x:ident) => {}; }
