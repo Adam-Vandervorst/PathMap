@@ -409,14 +409,29 @@ impl<V: Clone + Send + Sync, A: Allocator, Cf: CoFree<V=V, A=A>> ByteNode<Cf, A>
     /// Starts the result of a subtract, the first time one of `self`'s entries changes
     ///
     /// The entries before `slot` were unchanged, so they are copied from `self`.  The mask starts as
-    /// `self`'s, and the caller clears the bits of the entries the subtract removes
+    /// `self`'s, and the caller clears the bits of the entries the subtract removes.  With nothing
+    /// to copy nothing is allocated yet, so a subtract that removes every entry allocates nothing
     #[inline]
     fn subtract_result_from<'o>(&self, out: &'o mut Option<(ByteMask, ValuesVec<Cf, A>)>, slot: usize) -> &'o mut (ByteMask, ValuesVec<Cf, A>) {
         out.get_or_insert_with(|| {
-            let mut values = ValuesVec::with_capacity_in(self.values.len(), self.alloc.clone());
-            values.v.extend_from_slice(&self.values[..slot]);
+            let values = if slot == 0 {
+                ValuesVec::default_in(self.alloc.clone())
+            } else {
+                let mut values = ValuesVec::with_capacity_in(self.values.len(), self.alloc.clone());
+                values.v.extend_from_slice(&self.values[..slot]);
+                values
+            };
             (self.mask, values)
         })
+    }
+    /// Adds the entry for `self`'s `slot` to a subtract result, sizing the buffer for the entries
+    /// left on the first push
+    #[inline]
+    fn push_subtract_entry(&self, values: &mut ValuesVec<Cf, A>, slot: usize, cf: Cf) {
+        if values.v.capacity() == 0 {
+            values.v.reserve_exact(self.values.len() - slot);
+        }
+        values.v.push(cf);
     }
 }
 
@@ -479,7 +494,7 @@ impl<V: Clone + Send + Sync, A: Allocator, Cf: CoFree<V=V, A=A>> ByteNode<Cf, A>
             let cf = unsafe{ self_node.values.get_unchecked(cf_idx) };
             if !other.node_contains_partial_key(&[key_byte]) {
                 if let Some((_, values)) = out.as_mut() {
-                    values.v.push(cf.clone());
+                    self_node.push_subtract_entry(values, cf_idx, cf.clone());
                 }
                 return
             }
@@ -537,7 +552,7 @@ impl<V: Clone + Send + Sync, A: Allocator, Cf: CoFree<V=V, A=A>> ByteNode<Cf, A>
                 },
                 AlgebraicResult::Element(e) => new_cf.set_rec(e),
             }
-            values.v.push(new_cf);
+            self_node.push_subtract_entry(values, cf_idx, new_cf);
         });
         match out {
             None if self.values.is_empty() => AlgebraicResult::None,
@@ -2477,7 +2492,7 @@ impl<V: DistributiveLattice + Clone + Send + Sync, A: Allocator, Cf: CoFree<V=V,
                     AlgebraicResult::Identity(mask) => {
                         debug_assert_eq!(mask, SELF_IDENT); //subtract is non-commutative
                         if let Some((_, values)) = out.as_mut() {
-                            values.v.push(lv.clone());
+                            self.push_subtract_entry(values, slot, lv.clone());
                         }
                     },
                     AlgebraicResult::None => {
@@ -2486,7 +2501,7 @@ impl<V: DistributiveLattice + Clone + Send + Sync, A: Allocator, Cf: CoFree<V=V,
                     },
                     AlgebraicResult::Element(jv) => {
                         let (_, values) = self.subtract_result_from(&mut out, slot);
-                        values.v.push(jv);
+                        self.push_subtract_entry(values, slot, jv);
                     },
                 }
 
