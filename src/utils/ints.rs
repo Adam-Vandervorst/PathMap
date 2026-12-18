@@ -38,6 +38,9 @@ impl PathInteger<16> for u128 {}
 
 /// "Bits of Byte". Encode up to 8 natural numbers into a path by combining the bits into the path bytes.
 /// Does not pad to number bit length.
+///
+/// Each path byte holds one bit position of every number, with number `i` in bit `i` of the byte.
+/// The most significant bit position comes first, so numbers sort by their paths.
 /// ```rs,ignore
 /// let is = [10, 30, 100];
 /// let bob = vec![];
@@ -45,7 +48,7 @@ impl PathInteger<16> for u128 {}
 /// ["1010", "11110", "1100100"]
 /// > indices_to_bob(&is[..], &mut bob);
 /// > bob.iter().map(|x| format!("{:b}", x)).collect::<Vec<_>>()
-/// ["0", "11", "110", "11", "10", "100", "100"]
+/// ["100", "100", "10", "11", "110", "11", "0"]
 /// ```
 pub fn indices_to_bob<const NUM_SIZE: usize, R: PathInteger<NUM_SIZE>>(xs: &[R], bob: &mut Vec<u8>) -> usize {
     assert!(xs.len() <= 8);
@@ -71,7 +74,9 @@ pub fn bob_to_indices<const NUM_SIZE: usize, R: PathInteger<NUM_SIZE>>(bob: &[u8
 }
 
 /// Encode multiple integers big-endian round-robin wise into a byte path.
-/// Does not pad to number byte length.
+///
+/// Every integer takes `NUM_SIZE` bytes, with leading zero bytes for a small one, so the path
+/// is `NUM_SIZE * xs.len()` bytes long whatever the values are.
 pub fn indices_to_weave<const NUM_SIZE: usize, R: PathInteger<NUM_SIZE>>(xs: &[usize], weave: &mut Vec<u8>) {
     // let steps = xs.into_iter().map(|x| (NUM_SIZE*8 - (x.leading_zeros() as usize)).div_ceil(8).max(1)).max().unwrap_or(0);
     for c in (0..NUM_SIZE).rev() {
@@ -405,14 +410,16 @@ mod test {
         let mut bob = vec![];
         indices_to_weave::<8, usize>(&is[..], &mut weave);
         weave_to_indices(&weave[..], &mut is_[..]);
-        println!("weave {:?}", weave);
-        // weave [10, 30, 100]
+        //Every integer is 8 bytes, most significant first: 7 rounds of zeros, then the low bytes
+        assert_eq!(weave.len(), 24);
+        assert!(weave[..21].iter().all(|byte| *byte == 0));
+        assert_eq!(weave[21..], [10, 30, 100]);
         assert_eq!(is, is_);
         let mut is_ = [0, 0, 0];
         indices_to_bob(&is[..], &mut bob);
         bob_to_indices(&bob[..], &mut is_[..]);
-        println!("bob {:?}", bob.iter().map(|x| format!("{:b}", x)).collect::<Vec<_>>());
-        // bob ["0", "11", "110", "11", "10", "100", "100"]
+        //One byte per bit position, the most significant first, with integer `i` in bit `i`
+        assert_eq!(bob.iter().map(|x| format!("{:b}", x)).collect::<Vec<_>>(), ["100", "100", "10", "11", "110", "11", "0"]);
         assert_eq!(is, is_);
 
         let is = [3333, 30, 1000];
@@ -423,14 +430,14 @@ mod test {
         let mut bob = vec![];
         indices_to_weave::<8, usize>(&is[..], &mut weave);
         weave_to_indices(&weave[..], &mut is_[..]);
-        println!("weave {:?}", weave);
-        // weave [13, 0, 3, 5, 30, 232]
+        assert_eq!(weave.len(), 24);
+        assert!(weave[..18].iter().all(|byte| *byte == 0));
+        assert_eq!(weave[18..], [13, 0, 3, 5, 30, 232]);
         assert_eq!(is, is_);
         let mut is_ = [0, 0, 0];
         indices_to_bob(&is[..], &mut bob);
         bob_to_indices(&bob[..], &mut is_[..]);
-        println!("bob {:?}", bob.iter().map(|x| format!("{:b}", x)).collect::<Vec<_>>());
-        // bob ["1", "10", "11", "110", "10", "100", "100", "100", "101", "100", "1", "1"]
+        assert_eq!(bob.iter().map(|x| format!("{:b}", x)).collect::<Vec<_>>(), ["1", "1", "100", "101", "100", "100", "100", "10", "110", "11", "10", "1"]);
         assert_eq!(is, is_);
     }
 }
