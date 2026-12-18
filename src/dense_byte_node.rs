@@ -413,25 +413,38 @@ impl<V: Clone + Send + Sync, A: Allocator, Cf: CoFree<V=V, A=A>> ByteNode<Cf, A>
     /// to copy nothing is allocated yet, so a subtract that removes every entry allocates nothing
     #[inline]
     fn subtract_result_from<'o>(&self, out: &'o mut Option<(ByteMask, ValuesVec<Cf, A>)>, slot: usize) -> &'o mut (ByteMask, ValuesVec<Cf, A>) {
-        out.get_or_insert_with(|| {
-            let values = if slot == 0 {
-                ValuesVec::default_in(self.alloc.clone())
-            } else {
-                let mut values = ValuesVec::with_capacity_in(self.values.len(), self.alloc.clone());
-                values.v.extend_from_slice(&self.values[..slot]);
-                values
-            };
-            (self.mask, values)
-        })
+        if out.is_none() {
+            *out = Some(self.start_subtract_result(slot));
+        }
+        match out {
+            Some(out) => out,
+            None => unsafe{ unreachable_unchecked() },
+        }
+    }
+    /// Out of line, as it runs at most once per node: keeps the per-entry loops of the subtracts small
+    #[inline(never)]
+    fn start_subtract_result(&self, slot: usize) -> (ByteMask, ValuesVec<Cf, A>) {
+        let values = if slot == 0 {
+            ValuesVec::default_in(self.alloc.clone())
+        } else {
+            let mut values = ValuesVec::with_capacity_in(self.values.len(), self.alloc.clone());
+            values.v.extend_from_slice(&self.values[..slot]);
+            values
+        };
+        (self.mask, values)
     }
     /// Adds the entry for `self`'s `slot` to a subtract result, sizing the buffer for the entries
     /// left on the first push
     #[inline]
     fn push_subtract_entry(&self, values: &mut ValuesVec<Cf, A>, slot: usize, cf: Cf) {
         if values.v.capacity() == 0 {
-            values.v.reserve_exact(self.values.len() - slot);
+            self.size_subtract_result(values, slot);
         }
         values.v.push(cf);
+    }
+    #[inline(never)]
+    fn size_subtract_result(&self, values: &mut ValuesVec<Cf, A>, slot: usize) {
+        values.v.reserve_exact(self.values.len() - slot);
     }
 }
 
