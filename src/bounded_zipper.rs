@@ -126,7 +126,6 @@ impl PathObserver for Tracker<'_> {
 /// z.reset();
 /// assert_eq!(collect(z), ["ant", "bat"]);
 /// ```
-#[derive(Clone)]
 pub struct BoundedZipper<'bound, Z> {
     /// Always at the same path as this zipper's focus
     source: Z,
@@ -138,6 +137,24 @@ pub struct BoundedZipper<'bound, Z> {
     /// bounding path leads to nothing that is kept
     live: usize,
     pos: Pos,
+}
+
+/// Cloning gives an independent zipper at the same focus
+impl<'bound, Z: Clone + ZipperPath> Clone for BoundedZipper<'bound, Z> {
+    fn clone(&self) -> Self {
+        //Not every zipper's clone is at the focus of the original: a `ReadZipperOwned`'s is back at
+        // its root.  `pos` is only right for a source zipper at this zipper's focus
+        let mut source = self.source.clone();
+        source.move_to_path(self.source.path());
+        Self {
+            source,
+            bound: self.bound.clone(),
+            above: self.above,
+            inclusive: self.inclusive,
+            live: self.live,
+            pos: self.pos,
+        }
+    }
 }
 
 impl<'bound, Z: ZipperMoving> BoundedZipper<'bound, Z> {
@@ -356,7 +373,11 @@ impl<'bound, Z: ZipperMoving + Clone> BoundedZipper<'bound, Z> {
 
     /// Counts the kept values at and below a focus on the bounding path
     fn val_count_on_bound(&self) -> usize {
+        //A clone of the source zipper may not be at the focus (see `clone`), but on the bounding path
+        // the way there is known
         let mut source = self.source.clone();
+        source.reset();
+        source.descend_to(&self.bound[..self.pos.shared]);
         let mut depth = self.pos.shared;
         let mut count = 0;
         while depth <= self.live {
@@ -975,6 +996,73 @@ mod tests {
             }
         }
         assert_eq!(pairs, ["abaa", "baaa", "baab", "bbaa", "bbab", "bbba"]);
+    }
+
+    /// A clone of a [ReadZipperOwned] is back at its root.  A `BoundedZipper` over one keeps its
+    /// focus when it is cloned, and counts values from its focus
+    #[test]
+    fn clone_and_val_count_over_a_zipper_whose_clone_resets() {
+        let map: PathMap<u32> = [(&b"a"[..], 1), (b"b", 2)].into_iter().collect();
+        let mut z = BoundedZipper::above(map.into_read_zipper(b""), b"a", false);
+        z.descend_to(b"b");
+        let copy = z.clone();
+        assert_eq!(copy.path(), b"b");
+        assert_eq!(copy.val(), Some(&2));
+        assert_eq!(copy.val_at(b"a"), None);
+
+        let map: PathMap<u32> = [(&b"a"[..], 1), (b"b", 2), (b"ba", 3), (b"bb", 4), (b"c", 5)].into_iter().collect();
+        let mut z = BoundedZipper::above(map.clone().into_read_zipper(b""), b"ba", true);
+        z.descend_to(b"b");
+        assert_eq!(z.val(), None);
+        assert_eq!(z.val_count(), 2);
+        let mut copy = z.clone();
+        assert_eq!(copy.val_at(b"a"), Some(&3));
+        assert_eq!(copy.to_next_sibling_byte(), Some(b'c'));
+        assert_eq!(z.path(), b"b");
+
+        let mut z = BoundedZipper::below(map.into_read_zipper(b""), b"bb", false);
+        z.descend_to(b"b");
+        assert_eq!(z.val_count(), 2);
+        z.descend_to(b"a");
+        assert_eq!(z.clone().val(), Some(&3));
+    }
+
+    /// The comparison of [bounded_zipper_matches_materialized], for a `BoundedZipper` over a zipper
+    /// that owns its trie, and for clones of it
+    #[test]
+    fn bounded_owned_zipper_and_its_clones_match_materialized() {
+        let maps = if cfg!(miri) { 1 } else { 12 };
+        let mut rng = Rng(0x1234_5678_9ABC_DEF1);
+        for map_idx in 0..maps {
+            let entries: Vec<(Vec<u8>, bool)> = (0..2 + map_idx % 9).map(|_| rng.path(4))
+                .collect::<std::collections::BTreeSet<_>>().into_iter()
+                .map(|path| (path, rng.below(4) != 0)).collect();
+            let bound = if map_idx % 2 == 0 { entries[rng.below(entries.len())].0.clone() } else { rng.path(5) };
+            let lookups: Vec<Vec<u8>> = (0..4).map(|_| rng.path(3)).collect();
+            let positions: Vec<_> = positions_for(&entries, &bound).into_iter().step_by(if cfg!(miri) { 16 } else { 1 }).collect();
+            for (above, inclusive) in [(true, true), (true, false), (false, true), (false, false)] {
+                let source = map_of_entries(&entries, |_| true);
+                let expected = map_of_entries(&entries, |path| kept(path, &bound, above, inclusive));
+                let mut expected_z = expected.read_zipper();
+                let owned = source.into_read_zipper(b"");
+                let mut z = if above { BoundedZipper::above(owned, &bound[..], inclusive) } else { BoundedZipper::below(owned, &bound[..], inclusive) };
+                for position in &positions {
+                    z.reset();
+                    z.descend_to(position);
+                    expected_z.reset();
+                    expected_z.descend_to(position);
+                    let what = format!("at {position:?}\nentries={entries:?} bound={bound:?} above={above} inclusive={inclusive}");
+                    assert_eq!(state(&z, &lookups), state(&expected_z, &lookups), "{what}");
+                    let mut copy = z.clone();
+                    assert_eq!(state(&copy, &lookups), state(&expected_z, &lookups), "clone {what}");
+                    //The clone moves on its own
+                    let mut expected_copy = expected_z.clone();
+                    assert_eq!(copy.to_next_val(), expected_copy.to_next_val(), "clone to_next_val {what}");
+                    assert_eq!(state(&copy, &lookups), state(&expected_copy, &lookups), "clone after to_next_val {what}");
+                    assert_eq!(z.path(), &position[..], "{what}");
+                }
+            }
+        }
     }
 
     /// Small deterministic generator, to keep the comparison below reproducible
