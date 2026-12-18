@@ -423,17 +423,11 @@ impl<'a, V: Clone + Send + Sync + Unpin + 'a, A: Allocator + 'a> ZipperReadOnlyV
         }
     }
     fn get_val_at<K: AsRef<[u8]>>(&self, path: K) -> Option<&'a V> {
-        if let Some(focus_node) = self.focus_node {
-            TrieRefBorrowed::new_with_key_and_path_in(
-                focus_node,
-                || self.get_val(),
-                self.node_key(),
-                path.as_ref(),
-                self.alloc.clone(),
-            ).get_val()
-        } else {
-            None
+        let path = path.as_ref();
+        if path.is_empty() {
+            return self.get_val();
         }
+        node_val_at(self.focus_node?.as_tagged(), self.node_key(), path)
     }
 }
 
@@ -659,17 +653,11 @@ impl<V: Clone + Send + Sync + Unpin, A: Allocator> ZipperValues<V> for TrieRefOw
 
 impl<V: Clone + Send + Sync + Unpin, A: Allocator> ZipperValuesAt<V> for TrieRefOwned<V, A> {
     fn val_at<K: AsRef<[u8]>>(&self, path: K) -> Option<&V> {
-        if self.is_valid() {
-            TrieRefBorrowed::new_with_key_and_path_in(
-                self.focus_node.as_ref().unwrap(),
-                || self.val(),
-                self.node_key(),
-                path.as_ref(),
-                self.alloc.clone(),
-            ).get_val()
-        } else {
-            None
+        let path = path.as_ref();
+        if path.is_empty() {
+            return self.val();
         }
+        node_val_at(self.focus_node.as_ref()?.as_tagged(), self.node_key(), path)
     }
 }
 

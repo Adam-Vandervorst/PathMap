@@ -3231,25 +3231,11 @@ pub(crate) mod read_zipper_core {
         /// the returned value might outlive the zipper.  We need to only expose this through methods
         /// that have tighter lifetime bounds, or on types that guarantee the root won't be owned
         pub(crate) unsafe fn get_val_at<K: AsRef<[u8]>>(&self, path: K) -> Option<&'a V> {
-            let val = TrieRefBorrowed::new_with_key_and_path_in(
-                self.focus_parent(),
-                || {
-                    // SAFETY: `get_val_at` has the same lifetime contract as `get_val`. This closure is
-                    // only invoked when the target path resolves to the current focus itself, so using
-                    // `self.get_val()` here is equivalent to asking for the current focus value.
-                    unsafe { self.get_val() }
-                },
-                self.node_key(),
-                path.as_ref(),
-                self.alloc.clone(),
-            ).get_val();
-
-            // SAFETY: `val` points into the trie reachable from `self`. The only reason its inferred
-            // lifetime is shorter is that `focus_parent()` returns a reference tied to `&self`, even when
-            // the underlying trie root is owned by the zipper and is therefore guaranteed to stay alive
-            // for `'a`. This method is already `unsafe` for exactly that reason, and callers must uphold
-            // the documented requirement that the returned reference not outlive the backing trie storage.
-            unsafe { core::mem::transmute::<Option<&V>, Option<&'a V>>(val) }
+            let path = path.as_ref();
+            if path.is_empty() {
+                return unsafe { self.get_val() };
+            }
+            node_val_at(*self.focus_node, self.node_key(), path)
         }
 
         /// Convenience form of [`ReadZipperCore::to_next_get_val_observed`] that does not observe path movement.
