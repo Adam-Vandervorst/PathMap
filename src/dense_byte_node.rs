@@ -406,6 +406,18 @@ impl<V: Clone + Send + Sync, A: Allocator, Cf: CoFree<V=V, A=A>> ByteNode<Cf, A>
             }
         }
     }
+    /// Starts the result of a subtract, the first time one of `self`'s entries changes
+    ///
+    /// The entries before `slot` were unchanged, so they are copied from `self`.  The mask starts as
+    /// `self`'s, and the caller clears the bits of the entries the subtract removes
+    #[inline]
+    fn subtract_result_from<'o>(&self, out: &'o mut Option<(ByteMask, ValuesVec<Cf, A>)>, slot: usize) -> &'o mut (ByteMask, ValuesVec<Cf, A>) {
+        out.get_or_insert_with(|| {
+            let mut values = ValuesVec::with_capacity_in(self.values.len(), self.alloc.clone());
+            values.v.extend_from_slice(&self.values[..slot]);
+            (self.mask, values)
+        })
+    }
 }
 
 impl<V: Clone + Send + Sync, A: Allocator, Cf: CoFree<V=V, A=A>> ByteNode<Cf, A> where Self: TrieNodeDowncast<V, A> {
@@ -458,83 +470,80 @@ impl<V: Clone + Send + Sync, A: Allocator, Cf: CoFree<V=V, A=A>> ByteNode<Cf, A>
 
     /// Internal method to subtract nodes of an abstract type from the node
     fn psubtract_abstract(&self, other: &dyn TrieNode<V, A>) -> AlgebraicResult<TrieNodeODRc<V, A>> where V: Clone + DistributiveLattice {
-        let mut is_identity = true;
-        let mut new_node = Self::new_in(self.alloc.clone());
+        //As in `psubtract`, the result is only built once an entry changes, so a subtract that
+        // changes nothing allocates nothing
+        let mut out: Option<(ByteMask, ValuesVec<Cf, A>)> = None;
 
         //Go over each populated entry in the node
         self.for_each_item(|self_node, key_byte, cf_idx| {
-            if other.node_contains_partial_key(&[key_byte]) {
-                let cf = unsafe{ self_node.values.get_unchecked(cf_idx) };
-                let mut new_cf = Cf::new(None, None);
-
-                //If there is a value at this key_byte, and the other node contains a value, subtract them;
-                // otherwise keep it
-                if let Some(self_val) = cf.val() {
-                    match other.node_get_val(&[key_byte]) {
-                        Some(other_val) => match self_val.psubtract(other_val) {
-                            AlgebraicResult::None => { is_identity = false; },
-                            AlgebraicResult::Identity(mask) => {
-                                debug_assert_eq!(mask, SELF_IDENT); //subtract is not commutative
-                                new_cf.set_val(self_val.clone());
-                            },
-                            AlgebraicResult::Element(e) => {
-                                is_identity = false;
-                                new_cf.set_val(e);
-                            },
-                        },
-                        None => new_cf.set_val(self_val.clone()),
-                    }
+            let cf = unsafe{ self_node.values.get_unchecked(cf_idx) };
+            if !other.node_contains_partial_key(&[key_byte]) {
+                if let Some((_, values)) = out.as_mut() {
+                    values.v.push(cf.clone());
                 }
-
-                //If there is an onward link, see if there is a matching link in other, and subtract them
-                if let Some(self_child) = cf.rec() {
-                    let self_child_tagged = self_child.as_tagged();
-                    if !self_child_tagged.node_is_empty() {
-                        let other_child = other.get_node_at_key(&[key_byte]);
-                        match other_child.try_as_tagged() {
-                            Some(other_child) => {
-                                match self_child_tagged.psubtract_dyn(other_child) {
-                                    AlgebraicResult::None => { is_identity = false; }
-                                    AlgebraicResult::Identity(mask) => {
-                                        debug_assert_eq!(mask, SELF_IDENT); //subtract is not commutative
-                                        new_cf.set_rec(self_child.clone());
-                                    },
-                                    AlgebraicResult::Element(e) => {
-                                        is_identity = false;
-                                        new_cf.set_rec(e);
-                                    },
-                                }
-                            },
-                            None => {
-                                new_cf.set_rec(self_child.clone())
-                            }
-                        }
-                    }
-                }
-
-                //Keep the CF if it still has a value or link; otherwise the location, dangling or not, is gone
-                if new_cf.has_rec() || new_cf.has_val() {
-                    new_node.mask.set_bit(key_byte);
-                    new_node.values.push(new_cf);
-                } else {
-                    is_identity = false;
-                }
-            } else {
-                new_node.mask.set_bit(key_byte);
-                let cf = unsafe{ self_node.values.get_unchecked(cf_idx) };
-                new_node.values.push(cf.clone());
+                return
             }
+
+            //If there is a value at this key_byte, and the other node contains a value, subtract them;
+            // otherwise keep it
+            let val_result = match (cf.val(), other.node_get_val(&[key_byte])) {
+                (Some(self_val), Some(other_val)) => self_val.psubtract(other_val),
+                _ => AlgebraicResult::Identity(SELF_IDENT),
+            };
+
+            //If there is an onward link, see if there is a matching link in other, and subtract them.
+            // An empty onward link is dropped
+            let self_child = cf.rec().filter(|child| !child.as_tagged().node_is_empty());
+            let rec_result = match self_child {
+                Some(self_child) => match other.get_node_at_key(&[key_byte]).try_as_tagged() {
+                    Some(other_child) => self_child.as_tagged().psubtract_dyn(other_child),
+                    None => AlgebraicResult::Identity(SELF_IDENT),
+                },
+                None => AlgebraicResult::Identity(SELF_IDENT),
+            };
+
+            //Keep the CF if it still has a value or link; otherwise the location, dangling or not, is gone
+            let keeps_val = cf.has_val() && !matches!(val_result, AlgebraicResult::None);
+            let keeps_rec = self_child.is_some() && !matches!(rec_result, AlgebraicResult::None);
+            let changed = !matches!(val_result, AlgebraicResult::Identity(_))
+                || !matches!(rec_result, AlgebraicResult::Identity(_))
+                || !(keeps_val || keeps_rec);
+            if !changed && out.is_none() {
+                return
+            }
+            let (out_mask, values) = self_node.subtract_result_from(&mut out, cf_idx);
+            if !(keeps_val || keeps_rec) {
+                out_mask.clear_bit(key_byte);
+                return
+            }
+            let mut new_cf = Cf::new(None, None);
+            match val_result {
+                AlgebraicResult::None => {},
+                AlgebraicResult::Identity(mask) => {
+                    debug_assert_eq!(mask, SELF_IDENT); //subtract is not commutative
+                    if let Some(self_val) = cf.val() {
+                        new_cf.set_val(self_val.clone());
+                    }
+                },
+                AlgebraicResult::Element(e) => new_cf.set_val(e),
+            }
+            match rec_result {
+                AlgebraicResult::None => {},
+                AlgebraicResult::Identity(mask) => {
+                    debug_assert_eq!(mask, SELF_IDENT); //subtract is not commutative
+                    if let Some(self_child) = self_child {
+                        new_cf.set_rec(self_child.clone());
+                    }
+                },
+                AlgebraicResult::Element(e) => new_cf.set_rec(e),
+            }
+            values.v.push(new_cf);
         });
-        if new_node.is_empty() {
-            AlgebraicResult::None
-        } else {
-            if is_identity {
-                //NOTE: we end up throwing away a totally formed `new_node` here, but that's a much
-                // better outcome than having two copies of the same node in the trie
-                AlgebraicResult::Identity(SELF_IDENT)
-            } else {
-                AlgebraicResult::Element(TrieNodeODRc::new_in(new_node, self.alloc.clone()))
-            }
+        match out {
+            None if self.values.is_empty() => AlgebraicResult::None,
+            None => AlgebraicResult::Identity(SELF_IDENT),
+            Some((_, values)) if values.v.is_empty() => AlgebraicResult::None,
+            Some((mask, values)) => AlgebraicResult::Element(TrieNodeODRc::new_in(Self::new_with_fields_in(mask, values, self.alloc.clone()), self.alloc.clone())),
         }
     }
 
@@ -2443,45 +2452,55 @@ impl<V: Clone + Send + Sync + Lattice, A: Allocator, Cf: CoFree<V=V, A=A>, Other
 // `other` be differently parameterized types
 impl<V: DistributiveLattice + Clone + Send + Sync, A: Allocator, Cf: CoFree<V=V, A=A>> ByteNode<Cf, A> {
     fn psubtract<OtherCf: CoFree<V=V, A=A>>(&self, other: &ByteNode<OtherCf, A>) -> AlgebraicResult<Self> where Self: Sized {
-        let mut is_identity = true;
-        let mut btn = self.clone();
+        //The result is only built once an entry changes, so a subtract that changes nothing
+        // allocates nothing.  After that, every entry of `self` goes into it, in order
+        let mut out: Option<(ByteMask, ValuesVec<Cf, A>)> = None;
+        let mut slot = 0;
+        let mut other_word_base = 0;
 
         for i in 0..4 {
+            let other_word = other.mask.0[i];
             let mut lm = self.mask.0[i];
             while lm != 0 {
                 let index = lm.trailing_zeros();
+                let bit = 1u64 << index;
+                let lv = unsafe { self.values.get_unchecked(slot) };
 
-                if ((1u64 << index) & other.mask.0[i]) != 0 {
-                    let lv = unsafe { self.get_unchecked(64*(i as u8) + (index as u8)) };
-                    let rv = unsafe { other.get_unchecked(64*(i as u8) + (index as u8)) };
-                    match HeteroDistributiveLattice::psubtract(lv, rv) {
-                        AlgebraicResult::None => {
-                            is_identity = false;
-                            btn.remove(64*(i as u8) + (index as u8));
-                        },
-                        AlgebraicResult::Identity(mask) => {
-                            debug_assert_eq!(mask, SELF_IDENT); //subtract is non-commutative
-                        },
-                        AlgebraicResult::Element(jv) => {
-                            is_identity = false;
-                            let dst = unsafe { btn.get_unchecked_mut(64*(i as u8) + (index as u8)) };
-                            *dst = jv;
-                        },
-                    }
+                let result = if (bit & other_word) != 0 {
+                    let r = Self::slot_in_word(other_word, other_word_base, index);
+                    let rv = unsafe { other.values.get_unchecked(r) };
+                    HeteroDistributiveLattice::psubtract(lv, rv)
+                } else {
+                    AlgebraicResult::Identity(SELF_IDENT)
+                };
+                match result {
+                    AlgebraicResult::Identity(mask) => {
+                        debug_assert_eq!(mask, SELF_IDENT); //subtract is non-commutative
+                        if let Some((_, values)) = out.as_mut() {
+                            values.v.push(lv.clone());
+                        }
+                    },
+                    AlgebraicResult::None => {
+                        let (out_mask, _) = self.subtract_result_from(&mut out, slot);
+                        out_mask.0[i] ^= bit;
+                    },
+                    AlgebraicResult::Element(jv) => {
+                        let (_, values) = self.subtract_result_from(&mut out, slot);
+                        values.v.push(jv);
+                    },
                 }
 
-                lm ^= 1u64 << index;
+                slot += 1;
+                lm ^= bit;
             }
+            other_word_base += other_word.count_ones() as usize;
         }
 
-        if btn.is_empty() {
-            AlgebraicResult::None
-        } else {
-            if is_identity {
-                AlgebraicResult::Identity(SELF_IDENT)
-            } else {
-                AlgebraicResult::Element(btn)
-            }
+        match out {
+            None if self.values.is_empty() => AlgebraicResult::None,
+            None => AlgebraicResult::Identity(SELF_IDENT),
+            Some((_, values)) if values.v.is_empty() => AlgebraicResult::None,
+            Some((mask, values)) => AlgebraicResult::Element(Self::new_with_fields_in(mask, values, self.alloc.clone())),
         }
     }
 }
