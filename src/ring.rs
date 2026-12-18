@@ -508,7 +508,14 @@ impl<V> FatAlgebraicResult<V> {
     pub fn join(self, arg: &V, arg_idx: usize) -> Self where V: Lattice + Clone {
         match self.element {
             None => {
-                Self::new(self.identity_mask | 1 << arg_idx, Some(arg.clone()))
+                //Everything joined so far was empty, so the result is `arg`, unless `arg` is empty as well.
+                // Without this check the result for all-empty arguments would alternate between none and an
+                // identity with the last argument, depending on how many arguments there are.
+                if is_empty_for_join(arg) {
+                    Self::none()
+                } else {
+                    Self::new(1 << arg_idx, Some(arg.clone()))
+                }
             },
             Some(self_element) => match self_element.pjoin(&arg) {
                 AlgebraicResult::None => Self::none(),
@@ -526,6 +533,13 @@ impl<V> FatAlgebraicResult<V> {
             }
         }
     }
+}
+
+/// Returns `true` if `val` is an empty value as far as join is concerned, which is one whose join with itself
+/// is [AlgebraicResult::None]
+#[inline]
+fn is_empty_for_join<V: Lattice>(val: &V) -> bool {
+    val.pjoin(val).is_none()
 }
 
 /// Implements basic algebraic behavior (union & intersection) for a type
@@ -563,12 +577,21 @@ pub trait Lattice {
     //GOAT, we want a meet_into, that has the same semantics as join_into, e.g. mutating in-place.  I
     // don't think there is any benefit to consuming `other`, however, so we can still take `other: &Self`
 
+    /// Joins all of the arguments.  The result is [AlgebraicResult::None] if every argument is empty, where
+    /// an empty value is one whose `pjoin` with itself is `None`
     //GOAT, this should be temporarily deprecated until we work out the correct function prototype
     fn join_all<S: AsRef<Self>, Args: AsRef<[S]>>(xs: Args) -> AlgebraicResult<Self> where Self: Sized + Clone {
-        let mut iter = xs.as_ref().into_iter().enumerate();
+        let xs = xs.as_ref();
+        let mut iter = xs.into_iter().enumerate();
         let mut result = match iter.next() {
             None => return AlgebraicResult::None,
-            Some((_, first)) => FatAlgebraicResult::new(SELF_IDENT, Some(first.as_ref().clone())),
+            Some((_, first)) => {
+                //A lone argument isn't joined with anything, so nothing below would find out it is empty
+                if xs.len() == 1 && is_empty_for_join(first.as_ref()) {
+                    return AlgebraicResult::None
+                }
+                FatAlgebraicResult::new(SELF_IDENT, Some(first.as_ref().clone()))
+            },
         };
         for (i, next) in iter {
             result = result.join(next.as_ref(), i);
@@ -1751,6 +1774,35 @@ mod tests {
         assert_eq!(meet_result.identity_mask().unwrap(), SELF_IDENT);
         let meet_result = b.pmeet(&meet);
         assert_eq!(meet_result.identity_mask().unwrap(), COUNTER_IDENT);
+    }
+
+    /// `join_all` over arguments that are all empty is `None`, however many there are, and an
+    /// empty argument doesn't hide the identity of a non-empty one
+    #[test]
+    fn join_all_with_empty_arguments() {
+        //`join_all` wants `AsRef<Self>` arguments, which a `Box` provides
+        fn join_all<T: Lattice + Clone>(args: &[&T]) -> AlgebraicResult<T> {
+            let boxes: Vec<Box<T>> = args.iter().map(|arg| Box::new((*arg).clone())).collect();
+            T::join_all(&boxes)
+        }
+        let empty = HashSet::<u8>::new();
+        let full: HashSet<u8> = [1, 2].into();
+        let part: HashSet<u8> = [2].into();
+
+        for count in 0..6 {
+            assert_eq!(join_all(&vec![&empty; count]), AlgebraicResult::None, "{count} empty sets");
+            assert_eq!(join_all(&vec![&None::<u64>; count]), AlgebraicResult::None, "{count} missing options");
+            let masks = vec![crate::utils::ByteMask::EMPTY; count];
+            assert_eq!(<[u64; 4]>::join_all(&masks), AlgebraicResult::None, "{count} empty masks");
+        }
+
+        assert_eq!(join_all(&[&full]), AlgebraicResult::Identity(1));
+        assert_eq!(join_all(&[&empty, &full]), AlgebraicResult::Identity(1 << 1));
+        assert_eq!(join_all(&[&empty, &empty, &full]), AlgebraicResult::Identity(1 << 2));
+        assert_eq!(join_all(&[&empty, &empty, &full, &empty]), AlgebraicResult::Identity(1 << 2));
+        assert_eq!(join_all(&[&empty, &full, &empty, &full]), AlgebraicResult::Identity(1 << 1 | 1 << 3));
+        assert_eq!(join_all(&[&full, &empty, &part]), AlgebraicResult::Identity(1));
+        assert_eq!(join_all(&[&empty, &part, &empty, &full]), AlgebraicResult::Identity(1 << 3));
     }
 }
 //GOAT, do an impl of SetLattice for Vec as an indexed set
