@@ -3046,14 +3046,13 @@ where Storage: AsRef<[u8]>
         if !self.path_exists() {
             return 0
         }
-        let mut zipper = self.clone();
-        let focus_len = zipper.path.len();
+        //A copy rooted at the focus stops iterating where the focus's subtrie ends
+        let mut zipper = self.clone().with_root_here();
         let mut count = 0;
         if zipper.is_val() {
             count += 1;
         }
-        //`to_next_val` visits what is below the focus first, and then goes on to the rest of the trie
-        while zipper.to_next_val() && zipper.path.len() > focus_len && zipper.path[..focus_len] == self.path[..] {
+        while zipper.to_next_val() {
             count += 1;
         }
         count
