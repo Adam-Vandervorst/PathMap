@@ -7,6 +7,7 @@ import PrunedModel.Lattice
 import PrunedModel.Nested
 import PrunedModel.Pointwise
 import PrunedModel.Refine
+import PrunedModel.LocalEdit
 import PrunedModel.Zippy
 import PrunedModel.Fuzz
 import PrunedModel.Convex

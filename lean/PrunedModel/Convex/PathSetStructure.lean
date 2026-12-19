@@ -29,6 +29,10 @@ theorem divergence_unwrap (a b : PathSpace) (q p : Path) :
     · apply (mem_unwrap _ _ _).mpr; simpa [List.append_assoc] using hx
     · apply (mem_unwrap _ _ _).mpr; simpa [List.append_assoc] using hy
 
+theorem unwrap_branches (a : PathSpace) (q : Path) :
+    unwrap (branches a) q = branches (unwrap a q) :=
+  Zippy.ext fun p => (mem_unwrap _ _ _).trans (divergence_unwrap a a q p).symm
+
 theorem divergence_wrap (a b : PathSpace) (q p : Path) :
     p ∈ divergence (wrap q a) (wrap q b) ↔ p ∈ wrap q (divergence a b) := by
   simp only [mem_divergence,mem_wrap]
