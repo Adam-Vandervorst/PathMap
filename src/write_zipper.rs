@@ -1124,15 +1124,16 @@ impl<'a, V: Clone + Send + Sync + Unpin, A: Allocator + 'a> WriteZipperCore<'a, 
         PathMap::new_with_root_in(root_node, root_val, self.alloc.clone())
     }
     fn get_trie_ref(&self) -> TrieRef<'_, V, A> {
-        if !self.path_exists() {
-            return TrieRefOwned::new_invalid_in(self.alloc.clone()).into()
-        }
+        let root_node = self.get_focus().into_option();
         #[cfg(not(feature = "graft_root_vals"))]
         let root_val = None;
         #[cfg(feature = "graft_root_vals")]
         let root_val = self.val().cloned();
 
-        let root_node = self.get_focus().into_option();
+        //A location with something below it or a value exists, so only check one with neither
+        if root_node.is_none() && root_val.is_none() && !self.path_exists() {
+            return TrieRefOwned::new_invalid_in(self.alloc.clone()).into()
+        }
         TrieRefOwned::new_with_node_and_val_in(root_node, root_val, self.alloc.clone()).into()
     }
 }
