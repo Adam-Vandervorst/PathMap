@@ -135,6 +135,7 @@ mod prefix_zipper;
 mod overlay_zipper;
 mod dependent_zipper;
 mod subtract_zipper;
+mod bounded_zipper;
 mod path_tracker;
 mod trie_ref;
 mod dense_byte_node;
