@@ -607,11 +607,11 @@ impl<V: Clone + Send + Sync + Unpin, A: Allocator> PathMap<V, A> {
 
 impl<V: Clone + Send + Sync + Unpin, A: Allocator> ZipperConcrete for PathMap<V, A> {
     #[inline]
-    fn shared_node_id(&self) -> Option<u64> {
+    fn shared_node_id(&self) -> Option<NodeId> {
         if self.root_val().is_some() || !self.is_shared() {
             return None;
         }
-        self.root().map(|root| root.as_tagged().shared_node_id())
+        self.root().map(|root| NodeId::new(root.as_tagged().shared_node_id()))
     }
 
     #[inline]

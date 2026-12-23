@@ -148,6 +148,20 @@ impl<'factor_z, 'trie, V: Clone + Send + Sync + Unpin, A: Allocator> ProductZipp
             self.enroll_next_factor();
         }
     }
+    /// The secondary factor whose root node is the focus, if any.  Its node is not a child of the
+    /// node above it, so the core zipper can't look it up.
+    fn factor_root(&self) -> Option<&TrieRef<'trie, V, A>> {
+        match self.factor_paths.last() {
+            Some(&start) if start == self.depth() => self.secondaries.get(self.factor_paths.len() - 1),
+            _ => None
+        }
+    }
+    /// The index of the factor whose trie holds the node at the focus.  At a factor root that is the
+    /// entered factor, not the one whose path ends there.
+    #[inline]
+    fn focus_node_factor(&self) -> usize {
+        self.factor_paths.len()
+    }
     /// Internal method to make sure `self.factor_paths` is correct after an ascend method
     #[inline]
     fn fix_after_ascend(&mut self) {
@@ -369,23 +383,39 @@ impl<'trie, V: Clone + Send + Sync + Unpin + 'trie, A: Allocator + 'trie> Zipper
     }
 }
 
+/// The factor's own `shared_node_id` would be inconsistent here.  In every factor but the last, the product
+/// continues below the node into the following factors, so the same node reached in two different factors
+/// (e.g. one trie used as two factors) roots two different subtries of the product, and a cache keyed by the
+/// id, like `into_cata_cached`, would reuse the result for one as the result for the other.
+///
+/// So the id gets a [scope](NodeId::scope) for the factor the node was reached in: the number of factors
+/// that follow it, which is `0` in the last factor, where the product adds nothing below the node.
+/// Within one factor that is enough: the factors below are the same fixed tries wherever the node is
+/// reached, so equal ids do mean equal subtries.  The numbering is that of [product_scope_offsets] for
+/// factors that have one scope each, which the factors of this zipper do.
+///
+/// NOTE: [new_factors](ProductZipper::new_factors) changes how many factors follow each one, so ids from
+/// before the call must not be compared with ids from after it.
+///
+/// `is_shared` needs no scope, it only says the focus can be reached by more than one path.
 impl<V: Clone + Send + Sync + Unpin, A: Allocator> ZipperConcrete for ProductZipper<'_, '_, V, A> {
-    //GOAT, this is a temporary fix to provide correctness at the expense of reporting sharing until
-    // https://github.com/Adam-Vandervorst/PathMap/pull/136 gets sorted.
-    fn shared_node_id(&self) -> Option<u64> {
-        if self.factor_paths.len() == 0 {
-            self.z.shared_node_id()
-        } else {
-            None
-        }
+    fn shared_node_id(&self) -> Option<NodeId> {
+        let id = match self.factor_root() {
+            Some(_) if self.z.is_val() => None,
+            Some(factor) => factor.shared_node_id(),
+            None => self.z.shared_node_id(),
+        }?;
+        debug_assert_eq!(id.scope(), 0);
+        let factors_after = self.factor_count() - 1 - self.focus_node_factor();
+        Some(id.with_scope(u32::try_from(factors_after).ok()?))
     }
-    //GOAT, this is a temporary fix to provide correctness at the expense of reporting sharing until
-    // https://github.com/Adam-Vandervorst/PathMap/pull/136 gets sorted.
+    fn scope_count(&self) -> u32 {
+        u32::try_from(self.factor_count()).unwrap_or(u32::MAX)
+    }
     fn is_shared(&self) -> bool {
-        if self.factor_paths.len() == 0 {
-            self.z.is_shared()
-        } else {
-            false
+        match self.factor_root() {
+            Some(factor) => factor.is_shared(),
+            None => self.z.is_shared(),
         }
     }
 }
@@ -417,6 +447,9 @@ pub struct ProductZipperG<'trie, PrimaryZ, SecondaryZ, V>
     factor_paths: Vec<usize>,
     primary: PrimaryZ,
     secondary: Vec<SecondaryZ>,
+    /// What to add to the scope of an id from each factor, then the scope count of the product, see
+    /// [product_scope_offsets].  Made on the first use, as only [ZipperConcrete] factors have scopes
+    scope_offsets: std::sync::OnceLock<Box<[u32]>>,
     _marker: core::marker::PhantomData<&'trie V>
 }
 
@@ -437,6 +470,7 @@ impl<'trie, PrimaryZ, SecondaryZ, V> ProductZipperG<'trie, PrimaryZ, SecondaryZ,
             factor_paths: Vec::new(),
             primary,
             secondary: other_zippers.into_iter().collect(),
+            scope_offsets: std::sync::OnceLock::new(),
             _marker: core::marker::PhantomData,
         }
     }
@@ -550,6 +584,31 @@ impl<'trie, PrimaryZ, SecondaryZ, V> ZipperAbsolutePath
     fn root_prefix_path(&self) -> &[u8] { self.primary.root_prefix_path() }
 }
 
+impl<'trie, PrimaryZ, SecondaryZ, V> ProductZipperG<'trie, PrimaryZ, SecondaryZ, V>
+    where
+        V: Clone + Send + Sync,
+        PrimaryZ: ZipperConcrete,
+        SecondaryZ: ZipperConcrete,
+{
+    /// What to add to the scope of an id from each factor (the primary first), then the scope count
+    /// of the product
+    fn scope_offsets(&self) -> &[u32] {
+        self.scope_offsets.get_or_init(|| {
+            let scope_counts = core::iter::once(self.primary.scope_count())
+                .chain(self.secondary.iter().map(|z| z.scope_count()));
+            product_scope_offsets(scope_counts)
+        })
+    }
+}
+
+/// As for [ProductZipper], the factor's own `shared_node_id` would be inconsistent: the same node reached in
+/// two different factors roots two different subtries of the product, since the following factors continue
+/// below it, and a cache keyed by the id would conflate them.
+///
+/// The factors may be product zippers themselves, with scopes of their own.  So each factor gets a block
+/// of scopes as wide as its [scope_count](ZipperConcrete::scope_count), the last factor's first, and the
+/// id of a node is the factor's id for it moved into the factor's block, see [product_scope_offsets].
+/// That is enough because the factors below a node are fixed.
 impl<'trie, PrimaryZ, SecondaryZ, V> ZipperConcrete
     for ProductZipperG<'trie, PrimaryZ, SecondaryZ, V>
     where
@@ -557,12 +616,19 @@ impl<'trie, PrimaryZ, SecondaryZ, V> ZipperConcrete
         PrimaryZ: ZipperMoving + ZipperPath + ZipperConcrete,
         SecondaryZ: ZipperMoving + ZipperPath + ZipperConcrete,
 {
-    fn shared_node_id(&self) -> Option<u64> {
-        if let Some(idx) = self.factor_idx(true) {
-            self.secondary[idx].shared_node_id()
-        } else {
-            self.primary.shared_node_id()
-        }
+    fn shared_node_id(&self) -> Option<NodeId> {
+        let (id, factor) = match self.factor_idx(true) {
+            Some(idx) => (self.secondary[idx].shared_node_id()?, idx + 1),
+            None => (self.primary.shared_node_id()?, 0),
+        };
+        let offsets = self.scope_offsets();
+        let scope = offsets[factor] + id.scope();
+        #[cfg(debug_assertions)]
+        debug_assert!(scope < product_scope_block_end(offsets, factor), "factor {factor} reported a scope outside of its scope_count");
+        Some(id.with_scope(scope))
+    }
+    fn scope_count(&self) -> u32 {
+        *self.scope_offsets().last().unwrap()
     }
     fn is_shared(&self) -> bool {
         if let Some(idx) = self.factor_idx(true) {
@@ -2047,6 +2113,24 @@ mod tests {
             ProductZipperG::new::<[ReadZipperUntracked<()>; 0]>(btm.read_zipper_at_path(path), [])
     });
 
+    /// `is_shared` and `shared_node_id` across factor boundaries
+    #[test]
+    fn product_zipper_is_shared_across_factors() {
+        let mut a = PathMap::<u64>::new();
+        for p in [&[1u8, 2, 1][..], &[1, 2, 1, 0], &[1, 2, 1, 3, 3], &[0], &[2, 2]] { a.set_val_at(p, 7); }
+        let b = a.clone();
+        let mut z = ProductZipper::new(a.read_zipper_at_path(&[1u8, 2, 1]), [b.read_zipper()]);
+        let mut factor_roots = 0;
+        while z.to_next_step() {
+            let _ = (z.is_shared(), z.shared_node_id());
+            if z.factor_root().is_some() {
+                factor_roots += 1;
+                assert!(z.is_shared(), "{:?}", z.path());
+            }
+        }
+        assert!(factor_roots > 0);
+    }
+
     /// A failed sibling step at the root of a factor stays in that factor
     #[test]
     fn product_zipper_no_sibling_at_factor_root() {
@@ -2086,6 +2170,228 @@ mod tests {
         }
         assert!(paths.iter().all(|p| p.len() == 3), "{paths:?}");
     }
+
+    /// A node shared between factors must not share a `shared_node_id`, because its subtrie in the product
+    /// differs by factor.  Otherwise a cached cata reuses the result from one factor in another.
+    #[test]
+    fn product_zipper_cata_cached_across_factors() {
+        // `s` is grafted in two places, and `b = a.clone()`, so the same node is in both factors
+        let mut s = PathMap::<u64>::new();
+        for p in [&[5u8, 6][..], &[5, 7], &[9]] { s.set_val_at(p, 1); }
+        let mut a = PathMap::<u64>::new();
+        a.write_zipper_at_path(&[1u8]).graft_map(s.clone());
+        a.write_zipper_at_path(&[2u8]).graft_map(s.clone());
+        a.set_val_at(&[3u8], 1);
+        let b = a.clone();
+
+        let alg = |_: &ByteMask, children: &mut [usize], val: Option<&u64>| children.iter().sum::<usize>() + val.is_some() as usize;
+        let expected = 7 + 7 * 7;
+        let pz = ProductZipper::new(a.read_zipper(), [b.read_zipper()]);
+        assert_eq!(pz.into_cata_cached(alg), expected);
+        let pzg = ProductZipperG::new(a.read_zipper(), [b.read_zipper()]);
+        assert_eq!(pzg.into_cata_cached(alg), expected);
+
+        // Sharing is still reported in the last factor
+        let mut z = ProductZipper::new(a.read_zipper(), [b.read_zipper()]);
+        assert!(z.descend_to_existing(&[3u8, 1]) == 2 && z.is_shared() && z.shared_node_id().is_some());
+    }
+
+    /// A node keeps one `shared_node_id` within a factor, and gets a different one in each factor
+    #[test]
+    fn product_zipper_shared_node_id_by_factor() {
+        let mut s = PathMap::<u64>::new();
+        for p in [&[5u8, 6][..], &[5, 7], &[9]] { s.set_val_at(p, 1); }
+        let mut a = PathMap::<u64>::new();
+        a.write_zipper_at_path(&[1u8]).graft_map(s.clone());
+        a.write_zipper_at_path(&[2u8]).graft_map(s.clone());
+        a.set_val_at(&[3u8], 1);
+        let b = a.clone();
+        let c = a.clone();
+
+        // `s` in factor 0 (twice), factor 1 (twice) and factor 2
+        let paths: [&[u8]; 5] = [&[1], &[2], &[3, 1], &[3, 2], &[3, 3, 1]];
+        fn ids<Z: ZipperMoving + ZipperConcrete>(mut z: Z, paths: &[&[u8]]) -> Vec<NodeId> {
+            paths.iter().map(|p| {
+                z.reset();
+                assert_eq!(z.descend_to_existing(p), p.len(), "{p:?}");
+                z.shared_node_id().unwrap_or_else(|| panic!("no id at {p:?}"))
+            }).collect()
+        }
+        let s_id = a.read_zipper_at_path(&[1u8]).shared_node_id().unwrap();
+        for ids in [
+            ids(ProductZipper::new(a.read_zipper(), [b.read_zipper(), c.read_zipper()]), &paths),
+            ids(ProductZipperG::new(a.read_zipper(), [b.read_zipper(), c.read_zipper()]), &paths),
+        ] {
+            assert_eq!(ids[0], ids[1]);
+            assert_eq!(ids[2], ids[3]);
+            assert_ne!(ids[0], ids[2]);
+            assert_ne!(ids[0], ids[4]);
+            assert_ne!(ids[2], ids[4]);
+            // It is the same node everywhere, in a scope of its factor
+            assert!(ids.iter().all(|id| id.addr() == s_id.addr()));
+            assert_eq!(ids.iter().map(|id| id.scope()).collect::<Vec<_>>(), [2, 2, 1, 1, 0]);
+            // The last factor adds nothing below the node, so it keeps the node's own id, which is the
+            // only one that names the same subtrie as the node does in a zipper over its own trie
+            assert_eq!(ids[4], s_id);
+            assert!(ids[4].same_subtrie(&s_id));
+            assert!(!ids[0].same_subtrie(&s_id) && !ids[2].same_subtrie(&s_id));
+        }
+    }
+
+    /// The scopes of a product are laid out so that every factor has a block of its own, from the last
+    /// factor backwards
+    #[test]
+    fn product_scope_offsets_layout() {
+        let layout = |counts: &[u32]| product_scope_offsets(counts.iter().copied()).to_vec();
+        // one factor: the product is that factor
+        assert_eq!(layout(&[1]), [0, 1]);
+        assert_eq!(layout(&[4]), [0, 4]);
+        // A x B x C
+        assert_eq!(layout(&[1, 1, 1]), [2, 1, 0, 3]);
+        // P x (D x E x F) x R, P x (D x E x F), (D x E x F) x R
+        assert_eq!(layout(&[1, 3, 1]), [4, 1, 0, 5]);
+        assert_eq!(layout(&[1, 3]), [3, 0, 4]);
+        assert_eq!(layout(&[3, 1]), [1, 0, 4]);
+        // (A x B) x (C x D) x R, P x (D x E x F) x (G x H)
+        assert_eq!(layout(&[2, 2, 1]), [3, 1, 0, 5]);
+        assert_eq!(layout(&[1, 3, 2]), [5, 2, 0, 6]);
+    }
+
+    /// Products of products: the scope of a node is the number of tries that follow the one it is
+    /// reached in, however the factors are nested, so it is `0` only where nothing at all follows
+    #[test]
+    fn nested_product_zipper_scopes() {
+        let mut s = PathMap::<u64>::new();
+        for p in [&[5u8, 6][..], &[5, 7], &[9]] { s.set_val_at(p, 1); }
+        let mut m = PathMap::<u64>::new();
+        m.write_zipper_at_path(&[1u8]).graft_map(s.clone());
+        m.set_val_at(&[3u8], 1);
+        let s_id = m.read_zipper_at_path(&[1u8]).shared_node_id().unwrap();
+        type Pair<'a> = ProductZipperG<'a, ReadZipperUntracked<'a, 'static, u64>, ReadZipperUntracked<'a, 'static, u64>, u64>;
+        fn pair<'a>(m: &'a PathMap<u64>) -> Pair<'a> { ProductZipperG::new(m.read_zipper(), [m.read_zipper()]) }
+        fn single<'a>(m: &'a PathMap<u64>) -> Pair<'a> { ProductZipperG::new(m.read_zipper(), []) }
+
+        // `[3]` ends a path of `m`, so `[3, 3, .., 1]` reaches `s` in the factor after as many `3`s
+        fn scopes<Z: ZipperMoving + ZipperConcrete>(mut z: Z, factors: usize, s_id: NodeId) -> Vec<u32> {
+            (0..factors).map(|factor| {
+                let mut path = vec![3u8; factor];
+                path.push(1);
+                z.reset();
+                assert_eq!(z.descend_to_existing(&path), path.len(), "{path:?}");
+                let id = z.shared_node_id().unwrap_or_else(|| panic!("no id in factor {factor}"));
+                assert_eq!(id.addr(), s_id.addr());
+                assert_eq!(id.scope() == 0, id.same_subtrie(&s_id));
+                assert!(id.scope() < z.scope_count());
+                id.scope()
+            }).collect()
+        }
+
+        // A x B, and the same as a product of one factor around it
+        assert_eq!(scopes(pair(&m), 2, s_id), [1, 0]);
+        assert_eq!(pair(&m).scope_count(), 2);
+        assert_eq!(scopes(ProductZipperG::<_, Pair, u64>::new(pair(&m), []), 2, s_id), [1, 0]);
+        // (A x B) x (C x D) x R
+        let z = ProductZipperG::new(pair(&m), [pair(&m), single(&m)]);
+        assert_eq!(z.scope_count(), 5);
+        assert_eq!(scopes(z, 5, s_id), [4, 3, 2, 1, 0]);
+        // R x (C x D): the last factor keeps its scopes
+        let z = ProductZipperG::new(single(&m), [pair(&m)]);
+        assert_eq!(z.scope_count(), 3);
+        assert_eq!(scopes(z, 3, s_id), [2, 1, 0]);
+        // ((A x B) x (C x D)) x (E x F), two levels
+        let inner = ProductZipperG::new(pair(&m), [pair(&m)]);
+        assert_eq!(scopes(ProductZipperG::new(pair(&m), [pair(&m)]), 4, s_id), [3, 2, 1, 0]);
+        let outer_last = ProductZipperG::<_, Pair, u64>::new(pair(&m), []);
+        let z = ProductZipperG::new(inner, [outer_last]);
+        assert_eq!(z.scope_count(), 6);
+        assert_eq!(scopes(z, 6, s_id), [5, 4, 3, 2, 1, 0]);
+        // a ProductZipper as a factor of a generic one
+        let z = ProductZipperG::new(ProductZipper::new(m.read_zipper(), [m.read_zipper()]), [ProductZipper::new(m.read_zipper(), [m.read_zipper(), m.read_zipper()])]);
+        assert_eq!(z.scope_count(), 5);
+        assert_eq!(scopes(z, 5, s_id), [4, 3, 2, 1, 0]);
+    }
+
+    /// A zipper that wraps a product passes its scopes on.  A dependent product reports no ids, which
+    /// takes its factor out of the sharing and leaves the other factors' ids as they are.
+    #[test]
+    fn product_zipper_scopes_through_other_zippers() {
+        use crate::zipper::DependentProductZipperG;
+        let mut s = PathMap::<u64>::new();
+        for p in [&[5u8, 6][..], &[5, 7], &[9]] { s.set_val_at(p, 1); }
+        let mut m = PathMap::<u64>::new();
+        m.write_zipper_at_path(&[1u8]).graft_map(s.clone());
+        m.set_val_at(&[3u8], 1);
+        let s_id = m.read_zipper_at_path(&[1u8]).shared_node_id().unwrap();
+        type Pair<'a> = ProductZipperG<'a, ReadZipperUntracked<'a, 'static, u64>, ReadZipperUntracked<'a, 'static, u64>, u64>;
+        fn pair<'a>(m: &'a PathMap<u64>) -> Pair<'a> { ProductZipperG::new(m.read_zipper(), [m.read_zipper()]) }
+        fn single<'a>(m: &'a PathMap<u64>) -> Pair<'a> { ProductZipperG::new(m.read_zipper(), []) }
+        fn id_at<Z: ZipperMoving + ZipperConcrete>(z: &mut Z, path: &[u8]) -> Option<NodeId> {
+            z.reset();
+            assert_eq!(z.descend_to_existing(path), path.len(), "{path:?}");
+            z.shared_node_id()
+        }
+
+        // [9] (A x B) x R, with the prefix zipper as the first factor
+        let mut z = ProductZipperG::new(PrefixZipper::new(&[9u8][..], pair(&m)), [single(&m)]);
+        assert_eq!(z.scope_count(), 3);
+        assert_eq!(id_at(&mut z, &[9, 1]), Some(s_id.with_scope(2)));
+        assert_eq!(id_at(&mut z, &[9, 3, 1]), Some(s_id.with_scope(1)));
+        assert_eq!(id_at(&mut z, &[9, 3, 3, 1]), Some(s_id));
+        assert_eq!(id_at(&mut z, &[9]), None);
+
+        // (A x B) x R, with the first factor in a box
+        let mut z = ProductZipperG::new(Box::new(pair(&m)), [Box::new(single(&m))]);
+        assert_eq!(z.scope_count(), 3);
+        assert_eq!(id_at(&mut z, &[1]), Some(s_id.with_scope(2)));
+        assert_eq!(id_at(&mut z, &[3, 1]), Some(s_id.with_scope(1)));
+        assert_eq!(id_at(&mut z, &[3, 3, 1]), Some(s_id));
+
+        // D x R and R x D, where D is a dependent product of two copies
+        let dependent = || DependentProductZipperG::new_enroll(m.read_zipper(), (), |_, _: &[u8], idx| {
+            ((), (idx == 0).then(|| m.read_zipper()))
+        });
+        let mut z = ProductZipperG::new(dependent(), [m.read_zipper()]);
+        assert_eq!(z.scope_count(), 2);
+        assert_eq!(id_at(&mut z, &[1]), None);
+        assert_eq!(id_at(&mut z, &[3, 1]), None);
+        assert_eq!(id_at(&mut z, &[3, 3, 1]), Some(s_id));
+        let mut z = ProductZipperG::new(m.read_zipper(), [dependent()]);
+        assert_eq!(z.scope_count(), 2);
+        assert_eq!(id_at(&mut z, &[1]), Some(s_id.with_scope(1)));
+        assert_eq!(id_at(&mut z, &[3, 1]), None);
+        assert_eq!(id_at(&mut z, &[3, 3, 1]), None);
+    }
+
+    /// A cached cata over nested products agrees with the uncached one, where every factor holds the
+    /// same shared node
+    #[test]
+    fn nested_product_zipper_cata_cached() {
+        let mut s = PathMap::<u64>::new();
+        for p in [&[5u8, 6][..], &[5, 7], &[9]] { s.set_val_at(p, 1); }
+        let mut m = PathMap::<u64>::new();
+        m.write_zipper_at_path(&[1u8]).graft_map(s.clone());
+        m.write_zipper_at_path(&[2u8]).graft_map(s.clone());
+        m.set_val_at(&[3u8], 1);
+        type Pair<'a> = ProductZipperG<'a, ReadZipperUntracked<'a, 'static, u64>, ReadZipperUntracked<'a, 'static, u64>, u64>;
+        fn pair<'a>(m: &'a PathMap<u64>) -> Pair<'a> { ProductZipperG::new(m.read_zipper(), [m.read_zipper()]) }
+        fn single<'a>(m: &'a PathMap<u64>) -> Pair<'a> { ProductZipperG::new(m.read_zipper(), []) }
+
+        let alg = |_: &ByteMask, children: &mut [usize], val: Option<&u64>| children.iter().sum::<usize>() + val.is_some() as usize;
+        let alg_path = |mask: &ByteMask, children: &mut [usize], val: Option<&u64>, _: &[u8]| alg(mask, children, val);
+        // the product of n copies has 7 + 7^2 + .. + 7^n values
+        let expected = |n: u32| (1..=n).map(|i| 7usize.pow(i)).sum::<usize>();
+
+        let z = || ProductZipperG::new(pair(&m), [pair(&m), single(&m)]);
+        assert_eq!(z().into_cata_side_effect(alg_path), expected(5));
+        assert_eq!(z().into_cata_cached(alg), expected(5));
+        let z = || ProductZipperG::new(ProductZipperG::new(pair(&m), [pair(&m)]), [ProductZipperG::<_, Pair, u64>::new(pair(&m), [])]);
+        assert_eq!(z().into_cata_side_effect(alg_path), expected(6));
+        assert_eq!(z().into_cata_cached(alg), expected(6));
+        let z = || ProductZipperG::new(ProductZipper::new(m.read_zipper(), [m.read_zipper()]), [ProductZipper::new(m.read_zipper(), [m.read_zipper(), m.read_zipper()])]);
+        assert_eq!(z().into_cata_side_effect(alg_path), expected(5));
+        assert_eq!(z().into_cata_cached(alg), expected(5));
+    }
+
 }
 
 //POSSIBLE FUTURE DIRECTION:

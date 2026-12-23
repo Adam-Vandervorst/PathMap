@@ -233,11 +233,14 @@ impl<'prefix, Z> ZipperConcrete for PrefixZipper<'prefix, Z>
     where
         Z: ZipperConcrete
 {
-    fn shared_node_id(&self) -> Option<u64> {
+    fn shared_node_id(&self) -> Option<NodeId> {
         match self.position {
             PrefixPos::Source => self.source.shared_node_id(),
             _ => None,
         }
+    }
+    fn scope_count(&self) -> u32 {
+        self.source.scope_count()
     }
     fn is_shared(&self) -> bool {
         match self.position {

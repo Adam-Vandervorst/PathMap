@@ -455,7 +455,7 @@ impl<'a, V: Clone + Send + Sync + Unpin + 'a, A: Allocator + 'a> ZipperReadOnlyS
 }
 
 impl<V: Clone + Send + Sync + Unpin, A: Allocator> ZipperConcrete for TrieRefBorrowed<'_, V, A> {
-    fn shared_node_id(&self) -> Option<u64> {
+    fn shared_node_id(&self) -> Option<NodeId> {
         self.is_valid().then(|| read_zipper_core::read_zipper_shared_node_id(self)).flatten()
     }
     fn is_shared(&self) -> bool {
@@ -788,7 +788,7 @@ impl<'a, V: Clone + Send + Sync + Unpin + 'a, A: Allocator + 'a> ZipperReadOnlyS
 }
 
 impl<V: Clone + Send + Sync + Unpin, A: Allocator> ZipperConcrete for TrieRefOwned<V, A> {
-    fn shared_node_id(&self) -> Option<u64> {
+    fn shared_node_id(&self) -> Option<NodeId> {
         self.is_valid().then(|| read_zipper_core::read_zipper_shared_node_id(self)).flatten()
     }
     fn is_shared(&self) -> bool {
@@ -960,7 +960,7 @@ impl<'a, V: Clone + Send + Sync + Unpin + 'a, A: Allocator + 'a> ZipperReadOnlyS
 }
 
 impl<V: Clone + Send + Sync + Unpin, A: Allocator> ZipperConcrete for TrieRef<'_, V, A> {
-    fn shared_node_id(&self) -> Option<u64> {
+    fn shared_node_id(&self) -> Option<NodeId> {
         match self {
             TrieRef::Borrowed(trie_ref) => trie_ref.shared_node_id(),
             TrieRef::Owned(trie_ref) => trie_ref.shared_node_id(),
