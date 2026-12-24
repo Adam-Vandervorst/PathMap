@@ -1925,6 +1925,13 @@ impl<V: Clone + Send + Sync, A: Allocator> TrieNode<V, A> for LineListNode<V, A>
             }
         };
         let payload = if slot == 0 { self.take_payload::<0>().unwrap() } else { self.take_payload::<1>().unwrap() };
+        //A one-byte key can hold a link next to the value.  If that links to an empty node, it is a dangling
+        // tip now that the value is gone.  (Open-coded: inlining `node_remove_dangling` here slows this down)
+        if key.len() == 1 && self.is_used_child_0() && unsafe{
+            self.key_unchecked::<0>() == key && self.child_in_slot::<0>().as_tagged().node_is_empty()
+        } {
+            self.take_payload::<0>();
+        }
         if prune_limit > 0 {
             self.preserve_prune_limit(key, prune_limit);
         }

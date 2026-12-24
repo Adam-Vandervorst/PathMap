@@ -338,14 +338,16 @@ impl<'trie, Z, V: 'trie + Clone + Send + Sync + Unpin, A: Allocator + 'trie> Zip
     }
     fn cleanup_write_zipper<ChildZ: ZipperWriting<V, A> + ZipperAbsolutePath>(&self, mut z: ChildZ) {
         let origin_path = z.take_root_prefix_path();
-        drop(z);
         self.with_inner_core_z(|inner_z| {
+            //Release the path only now that no other thread can use the head.  Otherwise a writer created at
+            // the same path in between would lose its root to the prune.  See "Zipper roots and empty nodes"
+            drop(z);
             //Sometimes people call `cleanup_write_zipper` in a drop method on a WZ wrapper, and the ZipperHead
             // has already been dismantled... So we are checking here in order to handle that situation gracefully
             if inner_z.focus_stack.top().is_some() {
                 //The child's path is relative to the head's root, which is the inner zipper's focus (not
                 // necessarily its root, for a head made with `WriteZipper::zipper_head`).  Go there and back,
-                // pruning no higher than the head's root: readers in this head may hold the node there.
+                // pruning no higher than the head's root: the path up to there isn't the child's to remove.
                 let head_root_len = inner_z.key.origin_path.len() + inner_z.path().len();
                 inner_z.descend_to(&origin_path);
                 let is_empty = inner_z.try_borrow_focus()
@@ -358,6 +360,34 @@ impl<'trie, Z, V: 'trie + Clone + Send + Sync + Unpin, A: Allocator + 'trie> Zip
         })
     }
 }
+
+// Zipper roots and empty nodes
+//
+// A write zipper from a `ZipperHead` holds `&mut` to the link and the value at its root, which live in a
+// `CellCoFree` of the parent `CellByteNode` ([CellByteNode::prepare_cf]).  The empty sentinel
+// ([TrieNodeODRc::new_empty]) that usually ends a dangling path can't be made mutable, so where nothing is
+// below the root, `prepare_cf` links an *allocated* node with nothing in it: `node_is_empty()` is true,
+// `is_empty()` is not.  So an empty node may be the root of a live write zipper, possibly in use by another
+// thread, and the node doesn't tell.
+//
+// INVARIANT: while a write zipper lives, the link at its root stays where it is.  Nothing removes or
+// replaces it, and nothing frees or copies the node that holds it.  Breaking this is a use after free.
+//
+// What upholds it:
+// 1. The zippers of a head don't overlap (the tracker checks, or the caller of an `_unchecked` method
+//    promises), and a zipper removes nothing at or above its own root.  A reader shares only the subtrie at
+//    its own path, so it never makes a node above a writer's root copy-on-write.
+// 2. A prune stops at any node with another branch, and a link to an empty node counts as a branch.  Code
+//    that prunes must not skip such a branch: it may be a sibling's root.
+// 3. [ZipperCreation::cleanup_write_zipper] is the only place where the head removes a link, and it releases
+//    the zipper's path while it has exclusive use of the head, so nobody can take the path before the prune.
+//    (A zipper passed in as `&mut` isn't released, and using it after the cleanup breaks the invariant.)
+//
+// A writer that is dropped without cleanup leaves its empty root behind.  An empty `graft_masked_branches`
+// can leave such a node too, and so can a reader in a head whose root had no node of its own
+// ([WriteZipperCore::split_at_focus]).  With no live zipper at it, it is an ordinary dangling path and is
+// pruned like one.  But a removal has to know that it was there: a focus below it is inside a node that is
+// empty already, not one that the removal has just emptied.
 
 /// Ensures that the node at the specified path exists, and is a [CellByteNode]
 ///
@@ -1616,7 +1646,7 @@ mod tests {
         assert_eq!(map.val_at(&[0u8, 0, 7]), Some(&7));
         assert_eq!(map.val_at(&[0u8, 1]), Some(&1));
 
-        //Nothing at or above the head's root is pruned, so a reader holding the head's root stays valid
+        //Nothing at or above the head's root is pruned
         let mut map = PathMap::<u64>::new();
         map.set_val_at(&[1u8], 1);
         let mut wz = map.write_zipper();
@@ -1656,6 +1686,61 @@ mod tests {
         drop(zh);
         assert!(!map.path_exists_at(&[0u8, 1, 2]));
         assert_eq!(map.val_at(&[0u8, 1]), Some(&1));
+    }
+
+    /// The link at the root of a live writer stays in place although the node there is empty, whatever
+    /// its siblings prune or clean up; see "Zipper roots and empty nodes"
+    #[test]
+    fn empty_writer_root_survives_sibling_prunes() {
+        let mut map = PathMap::<u64>::new();
+        let zh = map.zipper_head();
+        let mut kept = zh.write_zipper_at_exclusive_path(b"abc").unwrap();
+        for sibling in [&b"abd"[..], b"abdef", b"ax", b"z"] {
+            let mut w = zh.write_zipper_at_exclusive_path(sibling).unwrap();
+            w.descend_to(b"12");
+            w.set_val(1);
+            assert_eq!(w.remove_val(true), Some(1));
+            w.create_path();
+            w.prune_path();
+            zh.cleanup_write_zipper(w);
+            assert!(!zh.read_zipper_at_path(sibling).unwrap().path_exists());
+        }
+        kept.descend_to(b"def");
+        kept.set_val(2);
+        drop(kept);
+        drop(zh);
+        assert_eq!(map.iter().collect::<Vec<_>>(), [(b"abcdef".to_vec(), &2)]);
+    }
+
+    /// Another thread may be waiting for the path that `cleanup_write_zipper` is about to release.  The
+    /// prune must be over by the time it gets a writer there, or that writer's root is freed under it
+    #[test]
+    fn cleanup_write_zipper_with_waiting_writer() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let rounds = if cfg!(miri) { 20 } else { 2000 };
+        for round in 0..rounds {
+            let mut map = PathMap::<u64>::new();
+            map.set_val_at(b"other", 0);
+            let zh = map.into_zipper_head(b"");
+            let first = zh.write_zipper_at_exclusive_path(b"a").unwrap();
+            let waiting = AtomicBool::new(false);
+            thread::scope(|scope| {
+                scope.spawn(|| {
+                    waiting.store(true, Ordering::Relaxed);
+                    let mut next = loop {
+                        if let Ok(z) = zh.write_zipper_at_exclusive_path(b"a") { break z }
+                        if cfg!(miri) { thread::yield_now() } else { std::hint::spin_loop() }
+                    };
+                    //Leave room for a late prune
+                    thread::yield_now();
+                    next.descend_to(b"b");
+                    next.set_val(round);
+                });
+                while !waiting.load(Ordering::Relaxed) { thread::yield_now(); }
+                zh.cleanup_write_zipper(first);
+            });
+            assert_eq!(zh.into_map().val_at(b"ab"), Some(&round));
+        }
     }
 
     /// A ZipperHead turns the parent node into a CellByteNode; joining a list node with it must not
