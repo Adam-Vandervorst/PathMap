@@ -386,7 +386,8 @@ impl<'trie, Z, V: 'trie + Clone + Send + Sync + Unpin, A: Allocator + 'trie> Zip
 // A writer that is dropped without cleanup leaves its empty root behind.  An empty `graft_masked_branches`
 // can leave such a node too, and so can a reader in a head whose root had no node of its own
 // ([WriteZipperCore::split_at_focus]).  With no live zipper at it, it is an ordinary dangling path and is
-// pruned like one.
+// pruned like one.  But a removal has to know that it was there: a focus below it is inside a node that is
+// empty already, not one that the removal has just emptied.
 
 /// Ensures that the node at the specified path exists, and is a [CellByteNode]
 ///
