@@ -46,7 +46,7 @@ impl<'trie, PrimaryZ, SecondaryZ, V, C, F : Clone + for <'a> FnOnce(C, &'a [u8],
     where
         V: Clone + Send + Sync,
         PrimaryZ: ZipperMoving + ZipperPath,
-        SecondaryZ: ZipperMoving,
+        SecondaryZ: ZipperIteration,
 {
     /// Creates a new `DependentProductZipperG` from the provided enroll function
     ///
@@ -58,7 +58,7 @@ impl<'trie, PrimaryZ, SecondaryZ, V, C, F : Clone + for <'a> FnOnce(C, &'a [u8],
     /// focus a dangling path.
     pub fn new_enroll(primary: PrimaryZ, enroll_payload: C, enroll: F) -> Self
         where
-            PrimaryZ: ZipperValues<V>
+            PrimaryZ: ZipperValues<V> + ZipperIteration
     {
         let mut new_zipper = Self {
             factor_paths: Vec::new(),
@@ -239,7 +239,7 @@ impl<'trie, PrimaryZ, SecondaryZ, V, C, F : Clone + for <'a> FnOnce(C, &'a [u8],
     where
         V: Clone + Send + Sync,
         PrimaryZ: ZipperAbsolutePath,
-        SecondaryZ: ZipperMoving,
+        SecondaryZ: ZipperIteration,
 {
     fn origin_path(&self) -> &[u8] { self.primary.origin_path() }
     fn root_prefix_path(&self) -> &[u8] { self.primary.root_prefix_path() }
@@ -250,7 +250,7 @@ impl<'trie, PrimaryZ, SecondaryZ, V, C, F : Clone + for <'a> FnOnce(C, &'a [u8],
     where
         V: Clone + Send + Sync,
         PrimaryZ: ZipperMoving + ZipperPath + ZipperConcrete,
-        SecondaryZ: ZipperMoving + ZipperConcrete,
+        SecondaryZ: ZipperIteration + ZipperConcrete,
 {
     fn shared_node_id(&self) -> Option<u64> {
         if self.is_valueless() { return None }
@@ -275,7 +275,7 @@ impl<'trie, PrimaryZ, SecondaryZ, V, C, F : Clone + for <'a> FnOnce(C, &'a [u8],
     where
         V: Clone + Send + Sync,
         PrimaryZ: ZipperMoving + ZipperPath + ZipperPathBuffer,
-        SecondaryZ: ZipperMoving + ZipperPathBuffer,
+        SecondaryZ: ZipperIteration + ZipperPathBuffer,
 {
     unsafe fn origin_path_assert_len(&self, len: usize) -> &[u8] { unsafe{ self.primary.origin_path_assert_len(len) } }
     fn prepare_buffers(&mut self) { self.primary.prepare_buffers() }
@@ -287,7 +287,7 @@ impl<'trie, PrimaryZ, SecondaryZ, V, C, F : Clone + for <'a> FnOnce(C, &'a [u8],
     where
         V: Clone + Send + Sync,
         PrimaryZ: ZipperMoving + ZipperPath + ZipperValues<V>,
-        SecondaryZ: ZipperMoving + ZipperValues<V>,
+        SecondaryZ: ZipperIteration + ZipperValues<V>,
 {
     fn val(&self) -> Option<&V> {
         if self.is_valueless() { return None }
@@ -304,7 +304,7 @@ impl<'trie, PrimaryZ, SecondaryZ, V, C, F : Clone + for <'a> FnOnce(C, &'a [u8],
     where
         V: Clone + Send + Sync,
         PrimaryZ: ZipperMoving + ZipperPath + ZipperValuesAt<V>,
-        SecondaryZ: ZipperMoving + ZipperPath + ZipperValuesAt<V>,
+        SecondaryZ: ZipperIteration + ZipperPath + ZipperValuesAt<V>,
 {
     fn val_at<K: AsRef<[u8]>>(&self, path: K) -> Option<&V> {
         if self.is_valueless() { return None }
@@ -321,7 +321,7 @@ impl<'trie, PrimaryZ, SecondaryZ, V, C, F : Clone + for <'a> FnOnce(C, &'a [u8],
     where
         V: Clone + Send + Sync,
         PrimaryZ: ZipperMoving + ZipperPath + ZipperReadOnlyValues<'trie, V>,
-        SecondaryZ: ZipperMoving + ZipperReadOnlyValues<'trie, V>,
+        SecondaryZ: ZipperIteration + ZipperReadOnlyValues<'trie, V>,
 {
     fn get_val(&self) -> Option<&'trie V> {
         if self.is_valueless() { return None }
@@ -346,7 +346,7 @@ impl<'trie, PrimaryZ, SecondaryZ, V, C, F : Clone + for <'a> FnOnce(C, &'a [u8],
     where
         V: Clone + Send + Sync,
         PrimaryZ: ZipperMoving + ZipperPath + ZipperReadOnlyConditionalValues<'trie, V>,
-        SecondaryZ: ZipperMoving + ZipperReadOnlyConditionalValues<'trie, V>,
+        SecondaryZ: ZipperIteration + ZipperReadOnlyConditionalValues<'trie, V>,
 {
     type WitnessT = (PrimaryZ::WitnessT, Vec<SecondaryZ::WitnessT>);
     fn witness<'w>(&self) -> Self::WitnessT {
@@ -368,7 +368,7 @@ impl<'trie, PrimaryZ, SecondaryZ, V, C, F : Clone + for <'a> FnOnce(C, &'a [u8],
     where
         V: Clone + Send + Sync,
         PrimaryZ: ZipperMoving + ZipperPath + Zipper,
-        SecondaryZ: ZipperMoving + Zipper,
+        SecondaryZ: ZipperIteration + Zipper,
 {
     fn path_exists(&self) -> bool {
         if self.empty { return self.depth() == 0 }
@@ -408,7 +408,7 @@ impl<'trie, PrimaryZ, SecondaryZ, V, C, F : Clone + for <'a> FnOnce(C, &'a [u8],
     where
         V: Clone + Send + Sync,
         PrimaryZ: ZipperMoving + ZipperPath,
-        SecondaryZ: ZipperMoving,
+        SecondaryZ: ZipperIteration,
 {
     #[inline]
     fn depth(&self) -> usize {
@@ -542,7 +542,7 @@ impl<'trie, PrimaryZ, SecondaryZ, V, C, F : Clone + for <'a> FnOnce(C, &'a [u8],
     where
         V: Clone + Send + Sync,
         PrimaryZ: ZipperMoving + ZipperPath,
-        SecondaryZ: ZipperMoving,
+        SecondaryZ: ZipperIteration,
 {
     #[inline]
     fn path(&self) -> &[u8] {
@@ -563,7 +563,7 @@ impl<'trie, PrimaryZ, SecondaryZ, V: Clone + Send + Sync + Unpin, C, F : Clone +
     where
         V: Clone + Send + Sync,
         PrimaryZ: ZipperMoving + ZipperPath + ZipperValues<V>,
-        SecondaryZ: ZipperMoving + ZipperValues<V>,
+        SecondaryZ: ZipperIteration + ZipperValues<V>,
 {
     fn native_subtries(&self) -> bool { false }
     fn try_make_map(&self) -> Option<PathMap<V, GlobalAlloc>> { None }

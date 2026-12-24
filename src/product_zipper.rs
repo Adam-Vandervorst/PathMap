@@ -4,27 +4,40 @@ use crate::utils::ByteMask;
 use crate::trie_node::*;
 use crate::zipper::*;
 use zipper_priv::*;
+use maybe_dangling::MaybeDangling;
 
 /// Returns `true` if there is a value at or below the zipper's root, wherever its focus is
 ///
 /// This descends to the first value, so it's cheap unless the trie holds dangling paths ahead of it.
 /// The zipper is returned to the focus it started from.
-pub(crate) fn has_value<Z: ZipperMoving>(z: &mut Z) -> bool {
+pub(crate) fn has_value<Z: ZipperIteration>(z: &mut Z) -> bool {
     let mut focus = Vec::new();
     while !z.at_root() {
         focus.push(z.focus_byte().expect("a zipper below its root knows its focus byte"));
         z.ascend_byte();
     }
-    let found = loop {
-        if z.is_val() { break true }
-        if !z.to_next_step() { break false }
-    };
+    let found = z.is_val() || z.to_next_val();
     z.reset();
     if focus.len() > 0 {
         focus.reverse();
         z.descend_to(&focus);
     }
     found
+}
+
+/// Returns `true` if there is a value below the start of the node
+fn node_has_value<V: Clone + Send + Sync, A: Allocator>(node: TaggedNodeRef<'_, V, A>) -> bool {
+    let mut token = node.new_iter_token();
+    loop {
+        let (next_token, _path, child, val) = node.next_items(token, false);
+        if next_token == NODE_ITER_FINISHED {
+            return false
+        }
+        if val.is_some() || child.is_some_and(|child| node_has_value(child.as_tagged())) {
+            return true
+        }
+        token = next_token;
+    }
 }
 
 /// A [Zipper] type that moves through a Cartesian product trie created by extending each path in a primary
@@ -40,8 +53,9 @@ pub struct ProductZipper<'factor_z, 'trie, V: Clone + Send + Sync, A: Allocator 
     /// The indices in the zipper's path that correspond to the start-point of each secondary factor,
     /// which is conceptually the same as the end-point of each indexed factor
     factor_paths: Vec<usize>,
-    /// We need to hang onto the zippers for the life of this object, so their trackers stay alive
-    source_zippers: Vec<Box<dyn Zipper + 'factor_z>>,
+    /// We need to hang onto the zippers for the life of this object, so their trackers stay alive.
+    /// `MaybeDangling` keeps the borrows that `secondaries` has into these boxes valid when the boxes move
+    source_zippers: Vec<MaybeDangling<Box<dyn Zipper + 'factor_z>>>,
     /// Set when a factor holds no value.  `z` is then a zipper over an empty trie, and no factor is entered
     empty: bool,
 }
@@ -82,18 +96,11 @@ impl<'factor_z, 'trie, V: Clone + Send + Sync + Unpin, A: Allocator> ProductZipp
         //Get the core out of the primary zipper
         //This unwrap won't fail because all the types that implement `ZipperMoving` have cores
         let core_z = primary_z.take_core().unwrap();
-        source_zippers.push(Box::new(primary_z) as Box<dyn Zipper>);
+        source_zippers.push(MaybeDangling::new(Box::new(primary_z) as Box<dyn Zipper>));
 
         //Get TrieRefs for the remaining zippers
         for other_z in other_z_iter {
-            //The TrieRef may borrow from the zipper itself, if the zipper owns its root node, so the zipper
-            // has to be in its final place first
-            let other_z = Box::new(other_z);
-            //SAFETY: We ensure the trie accessible from this TrieRef remains accessible by ensuring the zipper
-            // won't be dropped until the PZ is dropped
-            let trie_ref: TrieRef<'trie, V, A> = unsafe{ core::mem::transmute(other_z.trie_ref().unwrap()) };
-            secondaries.push(trie_ref);
-            source_zippers.push(other_z);
+            secondaries.push(Self::store_factor(&mut source_zippers, other_z));
         }
 
         let mut new_zipper = Self{z: core_z, factor_paths: Vec::with_capacity(secondaries.len()), secondaries, source_zippers, empty: false};
@@ -113,7 +120,7 @@ impl<'factor_z, 'trie, V: Clone + Send + Sync + Unpin, A: Allocator> ProductZipp
         //Get the core out of the primary zipper
         //This unwrap won't fail because all the types that implement `ZipperMoving` have cores
         let core_z = primary_z.take_core().unwrap();
-        source_zippers.push(Box::new(primary_z) as Box<dyn Zipper>);
+        source_zippers.push(MaybeDangling::new(Box::new(primary_z) as Box<dyn Zipper>));
 
         let mut new_zipper = Self{z: core_z, factor_paths: Vec::new(), secondaries: vec![], source_zippers, empty: false};
         if !has_value(&mut new_zipper.z) {
@@ -136,17 +143,11 @@ impl<'factor_z, 'trie, V: Clone + Send + Sync + Unpin, A: Allocator> ProductZipp
     {
         let other_z_iter = other_zippers.into_iter();
         for other_z in other_z_iter {
-            //The TrieRef may borrow from the zipper itself, if the zipper owns its root node, so the zipper
-            // has to be in its final place first
-            let other_z = Box::new(other_z);
-            //SAFETY: We ensure the trie accessible from this TrieRef remains accessible by ensuring the zipper
-            // won't be dropped until the PZ is dropped
-            let trie_ref: TrieRef<'trie, V, A> = unsafe{ core::mem::transmute(other_z.trie_ref().unwrap()) };
+            let trie_ref = Self::store_factor(&mut self.source_zippers, other_z);
             if !self.empty && !Self::factor_has_value(&trie_ref) {
                 self.make_empty();
             }
             self.secondaries.push(trie_ref);
-            self.source_zippers.push(other_z);
         }
         self.ensure_descend_next_factor();
     }
@@ -158,9 +159,28 @@ impl<'factor_z, 'trie, V: Clone + Send + Sync + Unpin, A: Allocator> ProductZipp
         const AVG_BYTES_PER_NODE: usize = 8;
         self.reserve_buffers(reserve_len, (reserve_len / AVG_BYTES_PER_NODE) + 1);
     }
+    /// Moves a secondary factor into `source_zippers`, and returns a TrieRef for it
+    fn store_factor<OtherZ>(source_zippers: &mut Vec<MaybeDangling<Box<dyn Zipper + 'factor_z>>>, other_z: OtherZ) -> TrieRef<'trie, V, A>
+        where OtherZ: ZipperSubtries<V, A> + 'factor_z,
+    {
+        //A zipper that owns its root node gives out a TrieRef that borrows from the zipper itself, so the
+        // zipper has to be in its final place before the TrieRef is taken
+        source_zippers.push(MaybeDangling::new(Box::new(other_z)));
+        let stored: *const (dyn Zipper + 'factor_z) = &***source_zippers.last().unwrap();
+        //SAFETY: The box was made from an `OtherZ` just above.  The trie accessible from this TrieRef remains
+        // accessible because the zipper stays in its box, and won't be dropped until the PZ is dropped
+        unsafe{ core::mem::transmute((*stored.cast::<OtherZ>()).trie_ref().unwrap()) }
+    }
     /// Returns `true` if there is a value at or below the root of a secondary factor
     fn factor_has_value(factor: &TrieRef<'trie, V, A>) -> bool {
-        factor.is_val() || factor.fork_read_zipper().is_some_and(|mut z| has_value(&mut z))
+        if factor.is_val() { return true }
+        if factor.child_count() == 0 { return false }
+        let (node, key, _) = factor.borrow_raw_parts();
+        if key.len() == 0 {
+            node_has_value(node)
+        } else {
+            factor.fork_read_zipper().is_some_and(|mut z| z.to_next_val())
+        }
     }
     /// Turns the product into the empty one, keeping the zipper's path
     fn make_empty(&mut self) {
@@ -504,7 +524,8 @@ pub struct ProductZipperG<'trie, PrimaryZ, SecondaryZ, V>
     factor_paths: Vec<usize>,
     primary: PrimaryZ,
     secondary: Vec<SecondaryZ>,
-    /// Set when a factor holds no value.  The primary then only carries the path, and no factor is entered
+    /// Set when a factor holds no value.  The primary then only carries the path, and no factor is entered,
+    /// so this only has to be checked where the primary would answer
     empty: bool,
     _marker: core::marker::PhantomData<&'trie V>
 }
@@ -519,8 +540,8 @@ impl<'trie, PrimaryZ, SecondaryZ, V> ProductZipperG<'trie, PrimaryZ, SecondaryZ,
     pub fn new<ZipperList>(primary: PrimaryZ, other_zippers: ZipperList) -> Self
         where
             ZipperList: IntoIterator<Item=SecondaryZ>,
-            PrimaryZ: ZipperValues<V>,
-            SecondaryZ: ZipperValues<V>,
+            PrimaryZ: ZipperValues<V> + ZipperIteration,
+            SecondaryZ: ZipperValues<V> + ZipperIteration,
     {
         let mut new_zipper = Self {
             factor_paths: Vec::new(),
@@ -664,17 +685,19 @@ impl<'trie, PrimaryZ, SecondaryZ, V> ZipperConcrete
         SecondaryZ: ZipperMoving + ZipperPath + ZipperConcrete,
 {
     fn shared_node_id(&self) -> Option<u64> {
-        if self.empty { return None }
         if let Some(idx) = self.factor_idx(true) {
             self.secondary[idx].shared_node_id()
+        } else if self.empty {
+            None
         } else {
             self.primary.shared_node_id()
         }
     }
     fn is_shared(&self) -> bool {
-        if self.empty { return false }
         if let Some(idx) = self.factor_idx(true) {
             self.secondary[idx].is_shared()
+        } else if self.empty {
+            false
         } else {
             self.primary.is_shared()
         }
@@ -701,9 +724,10 @@ impl<'trie, PrimaryZ, SecondaryZ, V> ZipperValues<V>
         SecondaryZ: ZipperMoving + ZipperPath + ZipperValues<V>,
 {
     fn val(&self) -> Option<&V> {
-        if self.empty { return None }
         if let Some(idx) = self.factor_idx(true) {
             self.secondary[idx].val()
+        } else if self.empty {
+            None
         } else {
             self.primary.val()
         }
@@ -718,9 +742,10 @@ impl<'trie, PrimaryZ, SecondaryZ, V> ZipperValuesAt<V>
         SecondaryZ: ZipperMoving + ZipperPath + ZipperValuesAt<V>,
 {
     fn val_at<K: AsRef<[u8]>>(&self, path: K) -> Option<&V> {
-        if self.empty { return None }
         if let Some(idx) = self.factor_idx(true) {
             self.secondary[idx].val_at(path)
+        } else if self.empty {
+            None
         } else {
             self.primary.val_at(path)
         }
@@ -735,17 +760,19 @@ impl<'trie, PrimaryZ, SecondaryZ, V> ZipperReadOnlyValues<'trie, V>
         SecondaryZ: ZipperMoving + ZipperPath + ZipperReadOnlyValues<'trie, V>,
 {
     fn get_val(&self) -> Option<&'trie V> {
-        if self.empty { return None }
         if let Some(idx) = self.factor_idx(true) {
             self.secondary[idx].get_val()
+        } else if self.empty {
+            None
         } else {
             self.primary.get_val()
         }
     }
     fn get_val_at<K: AsRef<[u8]>>(&self, path: K) -> Option<&'trie V> {
-        if self.empty { return None }
         if let Some(idx) = self.factor_idx(true) {
             self.secondary[idx].get_val_at(path)
+        } else if self.empty {
+            None
         } else {
             self.primary.get_val_at(path)
         }
@@ -766,9 +793,10 @@ impl<'trie, PrimaryZ, SecondaryZ, V> ZipperReadOnlyConditionalValues<'trie, V>
         (primary_witness, secondary_witnesses)
     }
     fn get_val_with_witness<'w>(&self, witness: &'w Self::WitnessT) -> Option<&'w V> where 'trie: 'w {
-        if self.empty { return None }
         if let Some(idx) = self.factor_idx(true) {
             self.secondary[idx].get_val_with_witness(&witness.1[idx])
+        } else if self.empty {
+            None
         } else {
             self.primary.get_val_with_witness(&witness.0)
         }
@@ -782,33 +810,37 @@ impl<'trie, PrimaryZ, SecondaryZ, V> Zipper for ProductZipperG<'trie, PrimaryZ, 
         SecondaryZ: ZipperMoving + Zipper,
 {
     fn path_exists(&self) -> bool {
-        if self.empty { return self.depth() == 0 }
         if let Some(idx) = self.factor_idx(true) {
             self.secondary[idx].path_exists()
+        } else if self.empty {
+            self.depth() == 0
         } else {
             self.primary.path_exists()
         }
     }
     fn is_val(&self) -> bool {
-        if self.empty { return false }
         if let Some(idx) = self.factor_idx(true) {
             self.secondary[idx].is_val()
+        } else if self.empty {
+            false
         } else {
             self.primary.is_val()
         }
     }
     fn child_count(&self) -> usize {
-        if self.empty { return 0 }
         if let Some(idx) = self.factor_idx(false) {
             self.secondary[idx].child_count()
+        } else if self.empty {
+            0
         } else {
             self.primary.child_count()
         }
     }
     fn child_mask(&self) -> ByteMask {
-        if self.empty { return ByteMask::EMPTY }
         if let Some(idx) = self.factor_idx(false) {
             self.secondary[idx].child_mask()
+        } else if self.empty {
+            ByteMask::EMPTY
         } else {
             self.primary.child_mask()
         }
@@ -2414,8 +2446,8 @@ mod tests {
                    (), impl Clone + for<'a> FnOnce((), &'a [u8], usize) -> ((), Option<SecondaryZ>)>
             where
                 V: Clone + Send + Sync,
-                PrimaryZ: ZipperMoving + ZipperPath + ZipperValues<V>,
-                SecondaryZ: ZipperMoving + ZipperPath + Clone,
+                PrimaryZ: ZipperMoving + ZipperPath + ZipperValues<V> + ZipperIteration,
+                SecondaryZ: ZipperMoving + ZipperPath + Clone + ZipperIteration,
                 L: IntoIterator<Item = SecondaryZ>,
         {
             let factors: Vec<SecondaryZ> = others.into_iter().collect();
