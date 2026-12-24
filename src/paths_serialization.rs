@@ -61,6 +61,8 @@ fn zeroed_z_stream() -> std::mem::MaybeUninit<z_stream> {
 }
 
 /// Serializes each value's path from the focus of `rz` into `.paths` data written to `target`
+///
+/// A value at the focus itself is included, as the zero-length path.
 pub fn serialize_paths<'a, V, W, RZ>(rz: RZ, target: &mut W) -> std::io::Result<SerializationStats>
   where
     V: TrieValue,
@@ -71,6 +73,8 @@ pub fn serialize_paths<'a, V, W, RZ>(rz: RZ, target: &mut W) -> std::io::Result<
 }
 
 /// Serializes each value's path from the focus of `rz` into `.paths` data written to `target`
+///
+/// A value at the focus itself is included, as the zero-length path.
 ///
 /// The `fv` closure is called for each path, permitting values to be serialized separately
 /// and associated with path indices
@@ -93,7 +97,15 @@ pub fn serialize_paths_with_auxdata<'a, V : TrieValue, RZ : ZipperValues<V> + Zi
   //      }
   //    }
   // })
-  serialize_paths_from_funcs(target, &mut rz, |rz| Ok(rz.to_next_val()), |rz| {
+  //`to_next_val` moves off the focus before it looks for a value, so the value at the focus, which
+  // is the zero-length path, has to be picked up before the first step
+  let mut is_first = true;
+  serialize_paths_from_funcs(target, &mut rz, |rz| {
+    if core::mem::take(&mut is_first) && rz.is_val() {
+      return Ok(true)
+    }
+    Ok(rz.to_next_val())
+  }, |rz| {
     let path = rz.path();
     fv(k, path, rz.val().unwrap());
     k += 1;
@@ -483,5 +495,54 @@ mod test {
     let mut restored_count = 0;
     while rz.to_next_val() { restored_count += 1; }
     assert_eq!(restored_count, lengths.len(), "no extra paths may appear");
+  }
+
+  /// A value at the focus of the zipper is serialized too, as the zero-length path, so a map's
+  /// root value survives a round trip
+  #[cfg(not(miri))] // miri really hates the zlib-ng-sys C API
+  #[test]
+  fn path_serialize_deserialize_focus_value() {
+    use crate::zipper::ZipperMoving;
+
+    let mut btm = PathMap::<usize>::new();
+    btm.set_val_at([], 5);
+    btm.set_val_at([1u8], 6);
+    btm.set_val_at([1u8, 2], 7);
+
+    let mut paths = vec![];
+    let mut values = vec![];
+    let mut v = vec![];
+    let stats = serialize_paths_with_auxdata(btm.read_zipper(), &mut v, |c, p, value| {
+      assert_eq!(values.len(), c);
+      paths.push(p.to_vec());
+      values.push(*value);
+    }).unwrap();
+    assert_eq!(stats.path_count, 3);
+    assert_eq!(paths, vec![vec![], vec![1], vec![1, 2]]);
+    assert_eq!(values, vec![5, 6, 7]);
+
+    let mut restored_btm = PathMap::<usize>::new();
+    let stats = deserialize_paths_with_auxdata(restored_btm.write_zipper(), v.as_slice(), |c, _p| values[c]).unwrap();
+    assert_eq!(stats.path_count, 3);
+    assert_eq!(restored_btm.iter().collect::<Vec<_>>(), btm.iter().collect::<Vec<_>>());
+
+    //The same from a focus below the root.  The value there is the first one written
+    let mut rz = btm.read_zipper();
+    rz.descend_to([1u8]);
+    let mut paths = vec![];
+    let mut v = vec![];
+    let stats = serialize_paths_with_auxdata(rz, &mut v, |_c, p, _value| paths.push(p.to_vec())).unwrap();
+    assert_eq!(stats.path_count, 2);
+    assert_eq!(paths, vec![vec![1], vec![1, 2]]);
+
+    //Nothing extra is written when the focus has no value
+    let mut v = vec![];
+    let stats = serialize_paths(btm.read_zipper_at_path([9u8]), &mut v).unwrap();
+    assert_eq!(stats.path_count, 0);
+    let mut no_root_val = btm.clone();
+    no_root_val.remove_val_at([], false);
+    let mut v = vec![];
+    let stats = serialize_paths(no_root_val.read_zipper(), &mut v).unwrap();
+    assert_eq!(stats.path_count, 2);
   }
 }

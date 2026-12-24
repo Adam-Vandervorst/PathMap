@@ -148,6 +148,11 @@ name = "zipper_head_owned"
 harness = false
 
 [[bench]]
+name = "bounded_zipper"
+harness = false
+required-features = ["serialization"]
+
+[[bench]]
 name = "prune"
 harness = false
 

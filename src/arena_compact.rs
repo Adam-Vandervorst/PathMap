@@ -3043,18 +3043,16 @@ where Storage: AsRef<[u8]>
     /// WARNING: This is not a cheap method. It may have an order-N cost
     fn val_count(&self) -> usize {
         timed_span!(ValueCount, COUNTERS);
-        //Count at and below the focus.  Depth-first order visits everything below the focus
-        // before anything outside it, so the first path outside the focus ends the count.
-        let mut zipper = self.clone();
-        let focus: Vec<u8> = zipper.path().to_vec();
+        if !self.path_exists() {
+            return 0
+        }
+        //A copy rooted at the focus stops iterating where the focus's subtrie ends
+        let mut zipper = self.clone().with_root_here();
         let mut count = 0;
         if zipper.is_val() {
             count += 1;
         }
         while zipper.to_next_val() {
-            if !zipper.path().starts_with(&focus) {
-                break;
-            }
             count += 1;
         }
         count
@@ -4288,6 +4286,37 @@ mod tests {
     /// `reset` put the path back but cleared `invalid`
     /// unconditionally, so the zipper came back believing it was rooted at its deepest
     /// real ancestor and answered `val()` with that ancestor's value.
+    /// `val_count` counts the values at and below the focus.  It used to count from the zipper's root
+    #[test]
+    fn act_val_count_counts_from_the_focus() {
+        let keys: &[&[u8]] = &[b"a", b"ab", b"abc", b"abd", b"b", b"bcd", b"bce"];
+        let map: PathMap<u64> = keys.iter().enumerate().map(|(i, k)| (k, i as u64)).collect();
+        let tree = ArenaCompactTree::from_zipper(map.read_zipper(), |&v| v);
+        let below = |path: &[u8]| keys.iter().filter(|k| k.starts_with(path)).count();
+
+        for path in [&b""[..], b"a", b"ab", b"abc", b"abd", b"b", b"bc", b"bcd", b"x", b"abx", b"abcd"] {
+            let mut az = tree.read_zipper_u64();
+            az.descend_to(path);
+            assert_eq!(az.val_count(), below(path), "at {path:?}");
+            let mut rz = map.read_zipper();
+            rz.descend_to(path);
+            assert_eq!(az.val_count(), rz.val_count(), "at {path:?}, against a read zipper");
+            //Counting doesn't move the zipper
+            assert_eq!(az.path(), path);
+        }
+
+        //A zipper rooted below the root of the tree
+        let mut az = tree.read_zipper_at_path_u64(b"a");
+        assert_eq!(az.val_count(), 4);
+        az.descend_to(b"b");
+        assert_eq!(az.val_count(), 3);
+        az.descend_to(b"c");
+        assert_eq!(az.val_count(), 1);
+        az.reset();
+        assert_eq!(az.val_count(), 4);
+    }
+
+
     #[test]
     fn act_zipper_reset_returns_to_an_off_trie_root() {
         use crate::zipper::*;

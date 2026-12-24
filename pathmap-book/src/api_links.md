@@ -1,3 +1,4 @@
+[`BoundedZipper`]: https://docs.rs/pathmap/latest/pathmap/zipper/struct.BoundedZipper.html
 [`HashMap`]: https://doc.rust-lang.org/std/collections/struct.HashMap.html
 [`OverlayZipper`]: https://docs.rs/pathmap/latest/pathmap/zipper/struct.OverlayZipper.html
 [`PathMap`]: https://docs.rs/pathmap/latest/pathmap/struct.PathMap.html

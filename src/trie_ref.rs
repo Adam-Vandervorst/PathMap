@@ -1564,7 +1564,6 @@ mod tests {
             let mut rz = t.fork_read_zipper().unwrap();
             assert_eq!(rz.val(), Some(&5));
             assert!(!rz.descend_first_byte().is_some());
-            #[cfg(feature = "graft_root_vals")]
             assert_eq!(t.make_map().val_at([]), Some(&5));
             assert!(t.make_map().read_zipper().child_count() == 0);
         }
@@ -1584,7 +1583,6 @@ mod tests {
         assert_eq!(wz.val(), Some(&66));
         let t = wz.get_trie_ref();
         assert!(t.path_exists());
-        #[cfg(feature = "graft_root_vals")]
         assert_eq!(t.val(), Some(&66));
         assert_eq!(t.child_count(), 0);
         wz.reset();

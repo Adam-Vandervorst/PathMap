@@ -25,6 +25,7 @@ pub use crate::prefix_zipper::{PrefixZipper};
 pub use crate::path_tracker::{PathTracker};
 pub use crate::empty_zipper::{EmptyZipper};
 pub use crate::subtract_zipper::{SubtractZipper};
+pub use crate::bounded_zipper::{BoundedZipper};
 pub use crate::poly_zipper::{PolyZipper, PolyZipperExplicit};
 pub use crate::dependent_zipper::DependentProductZipperG;
 use crate::zipper_tracking::*;
@@ -3248,6 +3249,11 @@ pub(crate) mod read_zipper_core {
         pub(crate) unsafe fn to_next_get_val_observed<Obs: PathObserver>(&mut self, obs: &mut Obs) -> Option<&'a V> {
             timed_span!(ToNextGetValue, COUNTERS);
             debug_assert_iter_token_layout();
+            //Nothing below the root, e.g. a zipper forked from a leaf: there is no next value, and no
+            // reason to allocate the buffers to look for one
+            if self.at_root() && self.focus_node.node_is_empty() {
+                return None
+            }
             self.prepare_buffers();
             loop {
                 if self.focus_iter_token == NODE_ITER_INVALID {

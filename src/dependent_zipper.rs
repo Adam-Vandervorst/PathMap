@@ -74,8 +74,10 @@ impl<'trie, PrimaryZ, SecondaryZ, V, C, F : Clone + for <'a> FnOnce(C, &'a [u8],
     /// Returns a slice of the path indices that represent the end-points of the portion of the path from each
     /// factor
     ///
-    /// The returned slice will have a length of [`focus_factor`](Self::focus_factor), so the factor
-    /// containing the current focus has will not be included.
+    /// The first [`focus_factor`](Self::focus_factor) indices are the end-points of the factors
+    /// before the one containing the current focus, which is not included.  When the focus is itself the
+    /// end-point of its factor, the zipper has already entered the next factor there, and the slice has
+    /// one more index, equal to the length of [path](ZipperPath::path).
     ///
     /// Indices will be offsets into the buffer returned by [path](ZipperPath::path).  To get an offset into
     /// [origin_path](ZipperAbsolutePath::origin_path), add the length of the prefix path from
