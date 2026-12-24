@@ -46,7 +46,6 @@ pub const SOURCES: &[(&str, Runner)] = &[
     ("overlay-filter", overlay::run_filter),
     ("diff", diff::run),
     ("dependent", dependent::run),
-    ("dependent-lazy", dependent::run_lazy),
     ("head", head::run),
     ("owned", owned::run),
     ("empty", empty::run),

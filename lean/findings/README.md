@@ -9,7 +9,7 @@ is and is not covered. This page is the index.
 | file | components | sources / ops |
 |---|---|---|
 | [overlay-exp.md](overlay-exp.md) | `OverlayZipper`, `DiffZipper` (`FullZipper`/`NullZipper` are private) | `overlay`, `overlay-filter`, `diff` |
-| [dependent.md](dependent.md) | `DependentProductZipperG` | `dependent`, `dependent-lazy` |
+| [dependent.md](dependent.md) | `DependentProductZipperG` | `dependent` |
 | [product.md](product.md) | `ProductZipper`, `ProductZipperG` | `product`, `productg`, `product-full`, `productg-full` |
 | [prefix.md](prefix.md) | `PrefixZipper`, `EmptyZipper` | `prefix`, `empty` |
 | [head-owned.md](head-owned.md) | tracked / owned zippers, `ZipperHead` creation, `TrieRef*` | `head`, `owned`, zipper op 75 `trie_ref_probe` |
@@ -38,14 +38,14 @@ wrong answers by component, imprecise status, debug-only): [BUGS.md](BUGS.md).
 | 1 | `remove_val(prune=true)` keeps the path after an empty `graft_masked_branches` left an empty node (found on the baseline) | corpus `remove_val-prune-after-empty-graft-masked.bin` |
 | 2 | `OverlayZipper::ascend_until(_branch)` climbs past a union branch / stops at a filtered value | overlay-exp |
 | 3 | `OverlayZipper::descend_until` stops at a filtered value | overlay-exp |
-| 4 | `DependentProductZipperG`: a root joint is entered only by a descend; `reset` forgets it (D1) | dependent |
-| 5 | `DependentProductZipperG`: a factor after an empty factor appears only on a later call (D2) | dependent |
+| 4 | `DependentProductZipperG`: a root joint is entered only by a descend; `reset` forgets it (D1) (fixed: #217) | dependent |
+| 5 | `DependentProductZipperG`: a factor after an empty factor appears only on a later call (D2) (fixed: #217) | dependent |
 | 6 | `DependentProductZipperG::val_at`/`get_val_at` look only in the focus factor (D3) | dependent |
-| 7 | `ProductZipper(G)`: a childless primary root is not entered, or only until `reset` (P1, the same code as 4 in G) | product |
-| 8 | `ProductZipper(G)`: an empty middle factor is a dead end / entered late (P2, ~5) | product |
+| 7 | `ProductZipper(G)`: a childless primary root is not entered, or only until `reset` (P1, the same code as 4 in G) (fixed: #217) | product |
+| 8 | `ProductZipper(G)`: an empty middle factor is a dead end / entered late (P2, ~5) (fixed: #217) | product |
 | 9 | `ProductZipper(G)::val_at` does not cross a joint (P3, ~6) | product |
-| 10 | `ProductZipper::val_at` panics (`zipper.rs:3353` unwrap) with the focus at a joint (P4) | product |
-| 11 | `ProductZipper::descend_to_check(&[])` is `true` at a missing focus (P5) | product |
+| 10 | `ProductZipper::val_at` panics (`focus_parent` unwrap) with the focus at a joint (P4) | product |
+| 11 | `ProductZipper::descend_to_check(&[])` is `true` at a missing focus (P5) (fixed: #217) | product |
 | 12 | `PrefixZipper`: merges from inside the prefix read the source root node (P1; upstream 1e95979 fixes most of it) | prefix |
 | 13 | `PrefixZipper::descend_until` crosses the seam (P2) | prefix |
 | 14 | `PrefixZipper` sibling moves fail one byte off the prefix (P3) | prefix |
@@ -100,7 +100,9 @@ Collected from the workstream files; each says which reading the model takes.
 
 * ProductZipper vs Zippy's `Composition` (cartesian product of valued paths):
   the model is leaf-based; `Product.semantics := .composition` flips it.
-* Is a childless factor root a joint (product, dependent)? Modelled yes.
+* Settled: a factor that holds no value makes the product empty, or leaves a
+  dangling joint in `DependentProductZipperG`; one with only a root value is neutral
+  (#217).
 * Is the focus value part of `.paths` serialization? Modelled yes (bug 25).
 * Should catamorphisms and `hash` see dangling paths? Modelled yes; the crate
   agrees, but a `cata_test2` comment says otherwise.

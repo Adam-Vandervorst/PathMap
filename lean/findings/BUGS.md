@@ -10,7 +10,7 @@ and the reasoning.  Found on `fix/fvc-leftovers` (ad250b9) via
 
 | | bug | # | file |
 |---|---|---|---|
-| 1 | `ProductZipper::val_at` panics (`zipper.rs:3353`, `focus_parent` unwrap) with the focus on a joint or in the first node of a secondary factor | 10 | product |
+| 1 | `ProductZipper::val_at` panics (`focus_parent` unwrap in `zipper.rs`) with the focus on a joint or in the first node of a secondary factor | 10 | product |
 | 2 | `ArenaCompactTree::open_mmap` panics on a file shorter than 8 bytes (empty included) instead of returning `Err` (fixed by #200, which also rejects 8–15-byte files) | 28 | map-serial |
 | 3 | `cleanup_write_zipper` on a `ZipperHead` taken from a write zipper whose focus is below its root resolves the path against the parent's root: panics at `zipper_head.rs:347`, can prune the wrong location, resets the parent | 30 | map-morph |
 | 4 | `into_read_zipper` on an `_unchecked` writer panics (`write_zipper.rs:541`, missing tracker) | 31 | map-morph |
@@ -27,10 +27,10 @@ and the reasoning.  Found on `fix/fvc-leftovers` (ad250b9) via
 
 | | bug | # | file |
 |---|---|---|---|
-| 6 | A childless factor root (incl. the primary's root) is entered only after some descend, and `reset` forgets it; `descend_to([])` changes `child_count` | 4, 7 | dependent, product |
-| 7 | An empty middle factor: `ProductZipper` never enters the factor after it; the generic ones enter it only on a later call, so iteration skips that subtrie | 5, 8 | dependent, product |
+| 6 | A childless factor root (incl. the primary's root) is entered only after some descend, and `reset` forgets it; `descend_to([])` changes `child_count` **(fixed: #217, carried on this branch)** | 4, 7 | dependent, product |
+| 7 | An empty middle factor: `ProductZipper` never enters the factor after it; the generic ones enter it only on a later call, so iteration skips that subtrie **(fixed: #217, carried on this branch)**.  Such a factor now empties the product, unless it has a root value | 5, 8 | dependent, product |
 | 8 | `val_at` / `get_val_at` do not follow a path across a joint into the next factor (answer `None`) | 6, 9 | dependent, product |
-| 9 | `ProductZipper::descend_to_check(&[])` returns `true` at a non-existent focus | 11 | product |
+| 9 | `ProductZipper::descend_to_check(&[])` returns `true` at a non-existent focus **(fixed: #217, carried on this branch)** | 11 | product |
 | 10 | Doc mismatch: `path_indices().len()` is `focus_factor() + 1` at a joint, against the trait doc | (D4, P6) | dependent, product |
 
 ## Wrong answers: `PrefixZipper`, `OverlayZipper`, `EmptyZipper`

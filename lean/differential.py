@@ -202,15 +202,9 @@ KNOWN = [
     # First: every entry is keyed on a product source name, and the generic
     # op-name entries below would otherwise swallow the -full sources' bugs.
     # `\n` ends the source name, so `src:product` does not match productg.
-    (["src:product\n", "descend_to_check ret=1 "],
-     "ProductZipper::descend_to_check(&[]) returns true at a non-existent focus "
-     "[product_descend_to_check_empty]"),
-    (["src:product-full\n", "descend_to_check ret=1 "],
-     "ProductZipper::descend_to_check(&[]) returns true at a non-existent focus "
-     "[product_descend_to_check_empty]"),
-    # product-full / productg-full: the same zippers without the product skips,
-    # to reproduce what the skips hold back (lean/corpus/product-*.bin).
-    (["src:product-full\n", "src/zipper.rs:3353"],
+    # product-full / productg-full: the same zippers without the `val_at` skip,
+    # to reproduce what it holds back (lean/corpus/product-*.bin).
+    (["src:product-full\n", "src/zipper.rs:", "Option::unwrap()"],
      "ProductZipper::val_at() panics (focus_parent unwrap) with the focus "
      "inside the first node of a secondary factor [product_val_at_joint_panic]"),
     (["src:product-full\n", "val_at ret="],
@@ -225,28 +219,8 @@ KNOWN = [
     (["src:productg-full\n", "get_val_agrees ret="],
      "ProductZipper(G)::val_at() does not follow a path across a joint into the "
      "next factor [product_val_at_crosses_joint]"),
-    # Everything else these two sources add over product/productg comes from
-    # inputs product/productg skip whole: a factor with no children at its root.
-    (["src:product-full\n"],
-     "a factor with no children at its root (childless primary root, empty "
-     "map0 snapshot) is not entered / not transparent, or only after some "
-     "moves and until reset [product_empty_factor]"),
-    (["src:productg-full\n"],
-     "a factor with no children at its root (childless primary root, empty "
-     "map0 snapshot) is not entered / not transparent, or only after some "
-     "moves and until reset [product_empty_factor]"),
     # Source-specific entries first (keyed on `src:<source>`), so a
     # generic op-name entry below cannot claim them.
-    # --source dependent-lazy exists to replay two DependentProductZipperG
-    # entry defects (lean/findings/dependent.md D1, D2) that make what the
-    # zipper presents depend on its history; they surface under any op and
-    # would otherwise be credited to whatever generic entry matches first
-    # (CONTENT-DROPPED, in practice).  The campaign source is `dependent`.
-    (["src:dependent-lazy\n"],
-     "DependentProductZipperG enters a root joint only on a descend (D1) / a "
-     "factor stacked after an empty one only on a later call (D2); reproducers "
-     "lean/corpus/dependent-{root-joint-entered-only-on-descend,"
-     "empty-factor-stacks-only-on-later-call}.bin [dependent_lazy_entry]"),
     # Tested first: this one is keyed on a shape, and an ACT val_count-only
     # difference can land on a line whose op name matches an entry below.
     (["ACT-VALCOUNT-ONLY"],
@@ -327,14 +301,14 @@ KNOWN = [
     (["descend_last_path"],
      "ACTZipper::descend_last_path() runs one byte past the end of the trie "
      "[act: last_path_overshoots]"),
-    # DependentProductZipperG (--source dependent / dependent-lazy):
+    # DependentProductZipperG (--source dependent):
     # lean/findings/dependent.md.
     # Keyed on `ret=`, not READ-SIDE: a divergence in `ret` alone is tagged
     # WRITE-SIDE by `divergence_side` even when the op ran on the read zipper.
-    # "src:dependent" covers dependent-lazy too.
     (["src:dependent", " val_at ret="],
      "DependentProductZipperG::val_at() looks only in the focus factor, not in "
-     "the factors grafted below it; reproducer "
+     "the factors grafted below it, and so keeps the value of a joint that a "
+     "valueless factor leaves dangling; reproducer "
      "lean/corpus/dependent-val_at-ignores-later-factors.bin [dependent_val_at]"),
     (["src:dependent", "get_val_agrees ret="],
      "DependentProductZipperG::get_val_at() looks only in the focus factor; "

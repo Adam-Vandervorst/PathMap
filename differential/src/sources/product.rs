@@ -12,7 +12,8 @@
 //!
 //! Every secondary is a root-level zipper, clear of the documented "secondary
 //! factors must be at node roots" panic.  The Lean side is
-//! `lean/PathMapModel/Sources/Product.lean`: one view for both zippers.
+//! `lean/PathMapModel/Sources/Product.lean`: one view for both zippers.  A
+//! factor that holds no value makes it empty.
 //!
 //! Neither type implements forking, subtries or read-only iteration, so `dump`,
 //! `make_map`, every merge and `to_next_get_val` read `skip:product[g]`.
@@ -64,9 +65,13 @@ thread_local! {
 
 /// The model's `Product.starts`: walking `path` from the root through the
 /// factors, the depth at which each later factor is entered (where the
-/// existing part of the path in the current factor ends at a leaf).
+/// existing part of the path in the current factor ends at a leaf).  None if a
+/// factor holds no value: the product is then empty.
 fn starts(factors: &[(PathMap<u64>, Vec<u8>)], path: &[u8]) -> Vec<usize> {
     let mut out = Vec::new();
+    if factors.iter().any(|(m, root)| m.read_zipper_at_path(root).val_count() == 0) {
+        return out;
+    }
     let (mut base, mut rest) = (0usize, path);
     for (m, root) in &factors[..factors.len().saturating_sub(1)] {
         let at = |j: usize| {
@@ -91,10 +96,6 @@ fn starts(factors: &[(PathMap<u64>, Vec<u8>)], path: &[u8]) -> Vec<usize> {
 /// inside the first node of a secondary factor -- a layout matter, so for it
 /// every focus at or below a joint is declined.
 pub const SKIP_VAL_AT_JOINT: &str = "skip:product-val-at-joint";
-/// Whole-input skip: a factor whose root has no children (an empty map1 makes
-/// the primary root childless too).  Both types mishandle an empty factor
-/// (`lean/findings/product.md`).  The `-full` sources run without either skip.
-pub const SKIP_EMPTY_FACTOR: &str = "skip:product-empty-factor";
 
 /// The model's `Product.valAtSkip`.
 fn val_at_skip_at(in_factor: bool, focus: &[u8], path: &[u8]) -> Option<&'static str> {
@@ -350,7 +351,7 @@ impl<'f, 't> ReadSource for DiffProd<'f, 't> {
     }
 }
 
-/// `--source diff-product`; see [`DiffProd`].  Same factors, skips and trailer
+/// `--source diff-product`; see [`DiffProd`].  Same factors, skip and trailer
 /// as `product`.
 pub fn run_diff(bytes: &[u8], check: bool) -> String {
     let Some(mut d) = Dec::new(bytes) else { return "EMPTY\n".to_string(); };
@@ -359,9 +360,6 @@ pub fn run_diff(bytes: &[u8], check: bool) -> String {
     };
     let snap = map0.clone();
     let r = product_root(&map1, &root1);
-    if snap.read_zipper().child_count() == 0 || map1.read_zipper().child_count() == 0 {
-        return format!("{SKIP_EMPTY_FACTOR}\n");
-    }
     FACTORS.with(|f| {
         *f.borrow_mut() = vec![(map1.clone(), r.clone()), (snap.clone(), vec![]), (map1.clone(), vec![])]
     });
@@ -385,11 +383,8 @@ fn run_with(bytes: &[u8], check: bool, generic: bool, full: bool) -> String {
     let hdr = d.pos;
     let snap = map0.clone();
     let r = product_root(&map1, &root1);
-    if !full && (snap.read_zipper().child_count() == 0 || map1.read_zipper().child_count() == 0) {
-        return format!("{SKIP_EMPTY_FACTOR}\n");
-    }
-    // No factors, no `val_at` skip: the `-full` sources run without any of
-    // this source's skips, so every product bug reproduces through them.
+    // No factors, no `val_at` skip: the `-full` sources run without it, so the
+    // `val_at` bugs reproduce through them.
     FACTORS.with(|f| {
         *f.borrow_mut() = if full {
             Vec::new()
@@ -433,12 +428,12 @@ pub fn run_g(bytes: &[u8], check: bool) -> String {
     run_with(bytes, check, true, false)
 }
 
-/// `product` without the empty-factor skip.
+/// `product` without the `val_at` skip.
 pub fn run_full(bytes: &[u8], check: bool) -> String {
     run_with(bytes, check, false, true)
 }
 
-/// `productg` without the empty-factor skip.
+/// `productg` without the `val_at` skip.
 pub fn run_g_full(bytes: &[u8], check: bool) -> String {
     run_with(bytes, check, true, true)
 }

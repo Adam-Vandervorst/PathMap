@@ -30,55 +30,43 @@ fn main() {
     let c = m(&[b"c"]);
     let bc = m(&[b"bc"]);
 
-    // P1: a childless primary root is a joint, but neither type enters the
-    // next factor on construction; ProductZipper enters it as a side effect of
-    // a failed descend_first_byte, and reset forgets it again.
-    {
-        let mut z = ProductZipper::new(empty.read_zipper(), [x.read_zipper()]);
-        let before = mask(&z);
-        let d = z.descend_first_byte();
-        let after = mask(&z);
-        z.reset();
-        let reset = mask(&z);
-        report("P1 ProductZipper: childless primary root",
-            before == [b'x'] && after == [b'x'] && reset == [b'x'],
-            format!("root mask {before:?}; descend_first_byte() = {d:?}, then mask {after:?}; after reset {reset:?}"),
-            "root mask [120] throughout; descend_first_byte() = Some(120)");
+    // P1 (fixed): a primary that is only a root value is a joint, and the next
+    // factor is there on construction and after reset.
+    let unit = m(&[b""]);
+    macro_rules! p1 {
+        ($name:literal, $pz:ident) => {{
+            let mut z = $pz::new(unit.read_zipper(), [x.read_zipper()]);
+            let before = mask(&z);
+            z.descend_to(b"x");
+            let exists = z.path_exists();
+            z.reset();
+            let reset = mask(&z);
+            report(concat!("P1 ", $name, ": root-value primary"),
+                before == [b'x'] && exists && reset == [b'x'],
+                format!("root mask {before:?}; descend_to(x) exists = {exists}; after reset {reset:?}"),
+                "root mask [120] throughout; descend_to(x) exists");
+        }};
     }
-    {
-        let mut z = ProductZipperG::new(empty.read_zipper(), [x.read_zipper()]);
-        let before = mask(&z);
-        z.descend_to(b"x");
-        let exists = z.path_exists();
-        report("P1 ProductZipperG: childless primary root",
-            before == [b'x'],
-            format!("root mask {before:?}, yet descend_to(x) gives path_exists = {exists}"),
-            "root mask [120]; descend_to(x) exists");
-    }
+    p1!("ProductZipper", ProductZipper);
+    p1!("ProductZipperG", ProductZipperG);
 
-    // P2: a factor with no children at its root is transparent in the model;
-    // ProductZipper never enters the factor after it, ProductZipperG only on a
-    // later call at the same place.
-    {
-        let mut z = ProductZipper::new(a.read_zipper(), [empty.read_zipper(), c.read_zipper()]);
-        z.descend_to(b"a");
-        let mk = mask(&z);
-        z.descend_to(b"c");
-        let e = z.path_exists();
-        report("P2 ProductZipper: empty middle factor", mk == [b'c'] && e,
-            format!("at a: mask {mk:?}; descend_to(c) exists = {e}"),
-            "at a: mask [99]; descend_to(c) exists");
+    // P2 (fixed): a middle factor that is only a root value is neutral, and one
+    // that holds no value empties the product.
+    macro_rules! p2 {
+        ($name:literal, $pz:ident) => {{
+            let mut z = $pz::new(a.read_zipper(), [unit.read_zipper(), c.read_zipper()]);
+            z.descend_to(b"a");
+            let mk = mask(&z);
+            report(concat!("P2 ", $name, ": root-value middle factor"), mk == [b'c'],
+                format!("at a: mask {mk:?}"), "at a: mask [99]");
+            let z = $pz::new(a.read_zipper(), [empty.read_zipper(), c.read_zipper()]);
+            let mk = mask(&z);
+            report(concat!("P2 ", $name, ": empty middle factor"), mk.is_empty(),
+                format!("root mask {mk:?}"), "root mask []");
+        }};
     }
-    {
-        let mut z = ProductZipperG::new(a.read_zipper(), [empty.read_zipper(), c.read_zipper()]);
-        z.descend_to(b"a");
-        let mk = mask(&z);
-        z.descend_to(b"c");
-        let e = z.path_exists();
-        report("P2 ProductZipperG: empty middle factor", mk == [b'c'],
-            format!("at a: mask {mk:?}, yet descend_to(c) exists = {e}"),
-            "at a: mask [99]; descend_to(c) exists");
-    }
+    p2!("ProductZipper", ProductZipper);
+    p2!("ProductZipperG", ProductZipperG);
 
     // P3: val_at does not follow a path across a joint.
     {
@@ -112,7 +100,7 @@ fn main() {
         }
     }
 
-    // P5: ProductZipper::descend_to_check(&[]) at a missing focus.
+    // P5 (fixed): ProductZipper::descend_to_check(&[]) at a missing focus.
     {
         let mut z = ProductZipper::new(a.read_zipper(), [bc.read_zipper()]);
         z.descend_to(b"q");

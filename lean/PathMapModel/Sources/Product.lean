@@ -27,19 +27,20 @@ one view; they differ only in capabilities.
 At a joint the location keeps `t`'s value (or its absence): the root value of
 `prod fs` is never visible ("the value from the earlier zipper takes
 precedence", `enroll_next_factor`).  A valued path that has children is not a
-joint.  If `prod fs` has nothing below its root, a leaf stays a leaf.
+joint.
+
+**Every factor must hold a value.**  If one holds none, whether it is empty or
+only has dangling paths, the product is empty: a root with no value and nothing
+below it, whatever the other factors are (user, 2026-12-24, PR #217).
 
 The root of a factor is a leaf like any other path when it has no children.
-This is the one place the reading is a choice (see
-`lean/findings/product.md`, "the empty factor"): it makes an empty factor
-transparent, keeps `prod` associative (`prod2 (prod2 a b) c = prod2 a (prod2 b
-c)`, checked below), and is the stitch rule both implementations apply
-whenever they test a location (`ensure_descend_next_factor`,
-`enter_factors`: "path exists and has no children", with no exception for a
-factor's root).
+So a factor that is only a root value is the neutral one: it adds no path, and
+the next factor is grafted at the same place.  With the value rule `prod` stays
+associative (`prod2 (prod2 a b) c = prod2 a (prod2 b c)`, checked below).
 
 The view is map1 with everything strictly below `r` replaced by
-`prod [map1.subtrie r, snap, map1]`, rooted at `r`.
+`prod [map1.subtrie r, snap, map1]`, rooted at `r`.  When the product is empty
+the value at `r` is gone too.
 
 ## Capabilities
 
@@ -74,20 +75,29 @@ def leaves (t : PathMap V) : List Path := t.paths.filter (fun p => t.childCount 
 def shiftBelow (s : PathMap V) (l : Path) : List (Path × Option V) :=
   s.entries.filterMap fun (q, v) => if q.isEmpty then none else some (l ++ q, v)
 
+/-- Whether a factor holds a value anywhere, its root included. -/
+def hasValue (t : PathMap V) : Bool := t.entries.any (·.2.isSome)
+
 /-- `t` with the non-root content of `s` grafted below every leaf of `t`.
 
 Built directly in canonical order: a leaf `l` has no extension in `t`, so
 `l ++ q` sorts after `l` and before the next entry of `t`; and every prefix of
 `l ++ q` is a prefix of `l` or `l` followed by a prefix of `q`, so the result is
 prefix-closed.  (`mk'` would give the same trie, quadratically.) -/
-def prod2 (t s : PathMap V) : PathMap V :=
+def graftLeaves (t s : PathMap V) : PathMap V :=
   { entries := t.entries.flatMap fun (p, v) =>
       (p, v) :: (if t.childCount p == 0 then shiftBelow s p else []) }
 
-/-- The leaf-based product of a list of factors. -/
+/-- The product of two factors: empty unless both hold a value. -/
+def prod2 (t s : PathMap V) : PathMap V :=
+  if hasValue t && hasValue s then graftLeaves t s else PathMap.empty
+
+/-- The leaf-based product of a list of factors.  A product of factors that all
+hold a value holds one itself (the first factor's values are kept), so one
+valueless factor empties the whole product. -/
 def prod : List (PathMap V) → PathMap V
   | [] => PathMap.empty
-  | [t] => t
+  | [t] => if hasValue t then t else PathMap.empty
   | t :: fs => prod2 t (prod fs)
 
 /-- `t` with everything strictly below `r` (which exists in `t`) replaced by the
@@ -113,10 +123,17 @@ def productRoot (m1 : PathMap V) (r1 : Path) : Path :=
 def factors (m0 m1 : PathMap V) (r : Path) : List (PathMap V) :=
   [m1.subtrie r, m0, m1]
 
-/-- The view: what both product zippers present. -/
+/-- `t` without the value at `r`. -/
+def clearValAt (t : PathMap V) (r : Path) : PathMap V :=
+  { entries := t.entries.map fun (q, v) => (q, if q == r then none else v) }
+
+/-- The view: what both product zippers present.  `graftAt` keeps the primary's
+value at `r`, which an empty product doesn't have. -/
 def view (m0 m1 : PathMap V) (r1 : Path) : PathMap V × Path :=
   let r := productRoot m1 r1
-  (graftAt m1 r (prod (factors m0 m1 r)), r)
+  let fs := factors m0 m1 r
+  let t := graftAt m1 r (prod fs)
+  (if fs.all hasValue then t else clearValAt t r, r)
 
 /-! ## `ZipperProduct` -/
 
@@ -126,15 +143,19 @@ def existingLen (t : PathMap V) (r : Path) : Nat :=
 
 /-- The depths at which the walk along `r` (from depth `base`) enters each later
 factor: where the existing part of `r` in the current factor ends at a leaf,
-the next factor starts.  An empty factor is entered and immediately left, so
-its start repeats. -/
-def starts : List (PathMap V) → Path → Nat → List Nat
+the next factor starts.  A factor that is only a root value is entered and
+immediately left, so its start repeats. -/
+def startsLive : List (PathMap V) → Path → Nat → List Nat
   | [], _, _ => []
   | [_], _, _ => []
   | t :: fs, r, base =>
       let k := existingLen t r
-      if t.childCount (r.take k) == 0 then (base + k) :: starts fs (r.drop k) (base + k)
+      if t.childCount (r.take k) == 0 then (base + k) :: startsLive fs (r.drop k) (base + k)
       else []
+
+/-- As `startsLive`, but an empty product enters no factor. -/
+def starts (fs : List (PathMap V)) (r : Path) (base : Nat) : List Nat :=
+  if fs.all hasValue then startsLive fs r base else []
 
 /-- `ZipperProduct` at relative path `p`: `factor_count`, `focus_factor` and
 those `path_indices` strictly above the focus.
@@ -152,7 +173,7 @@ def info (fs : List (PathMap V)) (p : Path) : String :=
 def productInfo (m0 m1 : PathMap UInt64) (_r0 r1 : Path) (p : Path) : String :=
   info (factors m0 m1 (productRoot m1 r1)) p
 
-/-! ## Named skips (crate bugs, `lean/findings/product.md`) -/
+/-! ## Named skip (crate bugs, `lean/findings/product.md`) -/
 
 /-- `val_at q` where the path from the focus to `focus ++ q` crosses a joint
 (one at depth `d` with `|focus| ≤ d < |focus ++ q|`): neither zipper's
@@ -173,14 +194,6 @@ def valAtSkip (inFactor : Bool) (m0 m1 : PathMap UInt64) (_r0 r1 : Path) (focus 
   let inside := inFactor && es.any (fun e => e ≤ focus.length)
   if crosses || inside then some skipValAtJoint else none
 
-/-- A factor whose root has no children: map0 (the snapshot), or map1 (which
-then also leaves the primary root childless).  Both zippers mishandle an empty
-factor; `product-full`/`productg-full` run these inputs anyway. -/
-def skipEmptyFactor : String := "skip:product-empty-factor"
-
-def inputSkip (m0 m1 : PathMap UInt64) (_r0 _r1 : Path) : Option String :=
-  if m0.childCount [] == 0 || m1.childCount [] == 0 then some skipEmptyFactor else none
-
 /-! ## Relation to Zippy's `Composition`
 
 `Composition s t` (`lean/PrunedModel/Zippy.lean` on the zippy branches) is a
@@ -189,11 +202,13 @@ paths `keys(s) · keys(t)`.  The product is leaf-based instead:
 
   keys (prod2 T1 T2) = keys T1 ∪ { l ++ q | l ∈ leaves T1, q ∈ keys T2, q ≠ [] }
 
+for `T1` and `T2` that both hold a value, and nothing otherwise (as for
+`Composition`, whose keys are then empty too).
 When `T1`'s keys are prefix-free and it has no dangling path (so its leaves
 are exactly its keys) this is `keys T1 · (keys T2 ∪ {[]})`, and it equals
-`Composition` exactly when, in addition, `T2` has a root value.  The four
-differences (internal keys of `T1`, `T1`'s leaf values kept, an empty `T2`,
-dangling leaves of `T1`) are semantic decisions, listed in
+`Composition` exactly when, in addition, `T2` has a root value.  The three
+differences (internal keys of `T1`, `T1`'s leaf values kept, dangling leaves of
+`T1`) are semantic decisions, listed in
 `lean/findings/product.md`. -/
 
 /-- The value paths of a trie, sorted. -/
@@ -205,6 +220,7 @@ def compositionKeys (s t : PathMap V) : List Path :=
 
 /-- The right-hand side of the general identity. -/
 def leafProductKeys (t1 t2 : PathMap V) : List Path :=
+  if !hasValue t1 || !hasValue t2 then [] else
   Path.sortDedup (keys t1 ++ (leaves t1).flatMap fun l =>
     (keys t2).filterMap fun q => if q.isEmpty then none else some (l ++ q))
 
@@ -274,8 +290,11 @@ def prodWith : Semantics → List (PathMap UInt64) → PathMap UInt64
 
 def viewWith (sem : Semantics) (m0 m1 : PathMap UInt64) (r1 : Path) :
     PathMap UInt64 × Path :=
-  let r := productRoot m1 r1
-  (graftAt m1 r (prodWith sem (factors m0 m1 r)), r)
+  match sem with
+  | .leaf => view m0 m1 r1
+  | _ =>
+    let r := productRoot m1 r1
+    (graftAt m1 r (prodWith sem (factors m0 m1 r)), r)
 
 /-! ## Checks -/
 
@@ -294,19 +313,25 @@ private def ents (t : PathMap UInt64) : List (Path × Option UInt64) := t.entrie
 -- A valued path with children is not a joint.
 #guard ents (prod [T [([1], some 0), ([1, 2], some 1)], T [([7], some 9)]]) ==
   ents (T [([1], some 0), ([1, 2], some 1), ([1, 2, 7], some 9)])
--- A dangling leaf is a joint (`product_zipper_testb`).
-#guard ents (prod [T [([1], none)], T [([7], some 9)]]) ==
-  ents (T [([1], none), ([1, 7], some 9)])
+-- A dangling leaf of a factor that has a value elsewhere is a joint.
+#guard ents (prod [T [([1], none), ([2], some 3)], T [([7], some 9)]]) ==
+  ents (T [([1], none), ([1, 7], some 9), ([2], some 3), ([2, 7], some 9)])
 -- The secondary's root value is never visible; the joint keeps its own.
-#guard ents (prod [T [([1], none)], T [([], some 5), ([7], some 9)]]) ==
-  ents (T [([1], none), ([1, 7], some 9)])
--- An empty secondary leaves a leaf a leaf ...
-#guard ents (prod [T [([1], some 0)], T []]) == ents (T [([1], some 0)])
--- ... and is transparent between two factors.
-#guard ents (prod [T [([1], some 0)], T [], T [([7], some 9)]]) ==
+#guard ents (prod [T [([], some 1), ([1], none)], T [([], some 5), ([7], some 9)]]) ==
+  ents (T [([], some 1), ([1], none), ([1, 7], some 9)])
+-- A factor without a value empties the product, wherever it is ...
+#guard ents (prod [T [([1], some 0)], T []]) == ents (T [])
+#guard ents (prod [T [([1], some 0)], T [], T [([7], some 9)]]) == ents (T [])
+#guard ents (prod [T [], T [([7], some 9)]]) == ents (T [])
+-- ... its dangling paths don't count, and a root value of the primary goes too.
+#guard ents (prod [T [([1], none)], T [([7], some 9)]]) == ents (T [])
+#guard ents (prod [T [([], some 3)], T [([7], none)]]) == ents (T [])
+#guard ents (prod [T [([1], none)]]) == ents (T [])
+-- A factor that is only a root value is neutral ...
+#guard ents (prod [T [([1], some 0)], T [([], some 4)]]) == ents (T [([1], some 0)])
+#guard ents (prod [T [([1], some 0)], T [([], some 4)], T [([7], some 9)]]) ==
   ents (T [([1], some 0), ([1, 7], some 9)])
--- A childless primary root is a joint.
-#guard ents (prod [T [], T [([7], some 9)]]) == ents (T [([7], some 9)])
+-- ... as the primary too, where its value stays visible.
 #guard ents (prod [T [([], some 3)], T [([], some 4), ([7], some 9)]]) ==
   ents (T [([], some 3), ([7], some 9)])
 -- Three factors: below the leaves of the leaves.
@@ -339,8 +364,17 @@ private def canon (t : PathMap UInt64) : PathMap UInt64 :=
 -- A path that leaves the trie stays in the factor it left from.
 #guard info [T [([1], some 0)], T [([2, 3], some 1)], T [([4], some 2)]] [1, 9, 9] == "P3:1:1"
 #guard info [T [([1], some 0)], T [([2, 3], some 1)], T [([4], some 2)]] [9, 9] == "P3:0:"
--- An empty middle factor is entered and left at the same depth.
-#guard info [T [([1], some 0)], T [], T [([4], some 2)]] [1, 4] == "P3:2:1.1"
+-- A root-value middle factor is entered and left at the same depth.
+#guard info [T [([1], some 0)], T [([], some 5)], T [([4], some 2)]] [1, 4] == "P3:2:1.1"
+-- An empty product enters none.
+#guard info [T [([1], some 0)], T [], T [([4], some 2)]] [1, 4] == "P3:0:"
+
+-- The view of an empty product keeps the primary's root, without its value, and
+-- everything of map1 that is not below it.
+#guard ents (view (T []) (T [([0], some 1), ([1], some 2), ([1, 5], some 3)]) [1]).1 ==
+  ents (T [([0], some 1), ([1], none)])
+#guard ents (view (T [([], some 7)]) (T [([1], some 2), ([1, 5], some 3)]) [1]).1 ==
+  ents (T [([1], some 2), ([1, 5], some 3), ([1, 5, 1], some 2), ([1, 5, 1, 5], some 3)])
 
 -- The `val_at` skip, over map1 = {1}, map0 = {2 3}: joints at depth 1 and 3.
 private def vm1 := T [([1], some 0)]
@@ -355,11 +389,8 @@ private def vm0 := T [([2, 3], some 1)]
 #guard valAtSkip false vm0 vm1 [] [] [1, 2] [3] == none
 #guard valAtSkip true vm0 vm1 [] [] [1, 2] [3] == some skipValAtJoint
 #guard valAtSkip false vm0 vm1 [] [] [1, 2] [3, 1] == some skipValAtJoint
--- The empty-factor input skip.
-#guard inputSkip vm0 vm1 [] [] == none
-#guard inputSkip (T []) vm1 [] [] == some skipEmptyFactor
-#guard inputSkip (T [([], some 1)]) vm1 [] [] == some skipEmptyFactor
-#guard inputSkip vm0 (T []) [] [] == some skipEmptyFactor
+-- An empty product has no joint, so nothing is skipped.
+#guard valAtSkip true (T []) vm1 [] [] [1] [2] == none
 
 /-! ### The product against `Composition`, over a battery of shapes -/
 
@@ -382,13 +413,13 @@ private def prefixFreeClean (t : PathMap UInt64) : Bool :=
 
 -- The general identity, for every pair.
 #guard pairs.all fun (a, b) => keys (prod2 a b) == leafProductKeys a b
--- Prefix-free, clean `T1`: `keys T1 · (keys T2 ∪ {[]})`.
-#guard pairs.all fun (a, b) => !prefixFreeClean a ||
+-- Prefix-free, clean `T1`: `keys T1 · (keys T2 ∪ {[]})`, if `T2` holds a value.
+#guard pairs.all fun (a, b) => !prefixFreeClean a || !hasValue b ||
   keys (prod2 a b) == Path.sortDedup ((keys a).flatMap fun u => ([] :: keys b).map (u ++ ·))
 -- ... which is `Composition` exactly when `T2` has a root value (for a
--- non-empty `T1`).
+-- non-empty `T1`).  Both are empty when `T2` holds no value.
 #guard pairs.all fun (a, b) => !prefixFreeClean a || (keys a).isEmpty ||
-  ((keys (prod2 a b) == compositionKeys a b) == (b.valAt []).isSome)
+  ((keys (prod2 a b) == compositionKeys a b) == ((b.valAt []).isSome || !hasValue b))
 -- `composition` the trie has `compositionKeys` as its keys.
 #guard pairs.all fun (a, b) => keys (composition a b) == compositionKeys a b
 -- `prod2` is canonical and associative.
@@ -420,7 +451,7 @@ private def prefixFreeClean (t : PathMap UInt64) : Bool :=
 #guard keys (composition (T [([1], some 1), ([1, 2], some 2)]) (T [([2], some 9)])) ==
   [[1, 2], [1, 2, 2]]
 
--- The four counterexamples, one each.
+-- The three counterexamples, one each.
 -- 1. An internal key of `T1` gets no copy of `T2`.
 #guard keys (prod2 (T [([1], some 1), ([1, 2], some 2)]) (T [([], some 0), ([5], some 5)])) ==
   [[1], [1, 2], [1, 2, 5]]
@@ -429,20 +460,21 @@ private def prefixFreeClean (t : PathMap UInt64) : Bool :=
 -- 2. A leaf's value is kept even when `T2` has no root value.
 #guard keys (prod2 (T [([1], some 1)]) (T [([5], some 5)])) == [[1], [1, 5]]
 #guard compositionKeys (T [([1], some 1)]) (T [([5], some 5)]) == [[1, 5]]
--- 3. An empty `T2` leaves `T1` as it is.
-#guard keys (prod2 (T [([1], some 1)]) (T [])) == [[1]]
-#guard compositionKeys (T [([1], some 1)]) (T []) == []
--- 4. A dangling leaf of `T1` is a joint.
-#guard keys (prod2 (T [([1], none)]) (T [([], some 0), ([5], some 5)])) == [[1, 5]]
-#guard compositionKeys (T [([1], none)]) (T [([], some 0), ([5], some 5)]) == []
+-- 3. A dangling leaf of `T1` is a joint.
+#guard keys (prod2 (T [([1], none), ([2], some 1)]) (T [([], some 0), ([5], some 5)])) ==
+  [[1, 5], [2], [2, 5]]
+#guard compositionKeys (T [([1], none), ([2], some 1)]) (T [([], some 0), ([5], some 5)]) ==
+  [[2], [2, 5]]
+-- An empty `T2` is no difference any more.
+#guard keys (prod2 (T [([1], some 1)]) (T [])) == compositionKeys (T [([1], some 1)]) (T [])
 
 end Checks
 
 end Product
 
 open Product in
-/-- `ProductZipper` and `ProductZipperG` share the view and the skips; `full`
-drops both skips (the `-full` sources reproduce every product finding). -/
+/-- `ProductZipper` and `ProductZipperG` share the view and the skip; `full`
+drops the skip (the `-full` sources reproduce every `val_at` finding). -/
 def Source.productLike (name : String) (generic full : Bool) : Source :=
   { name := name
     view := fun m0 m1 _ r1 => viewWith semantics m0 m1 r1
@@ -450,7 +482,6 @@ def Source.productLike (name : String) (generic full : Bool) : Source :=
       | .leaf | .graft => some productInfo
       | .composition => none
     valAtSkip := if full then none else some (Product.valAtSkip (!generic))
-    inputSkip := if full then none else some Product.inputSkip
     caps := { fork := false, makeMap := false, merge := false, getValIter := false,
               valCount := !generic } }
 
@@ -462,7 +493,7 @@ def Source.productg : Source := Source.productLike "productg" true false
 `new`, one from `new_with_primary` + `new_factors` (`run_diff` in
 `sources/product.rs`).  The two constructions are one zipper, and `DiffZipper`
 forwards every answer of the first (panicking if the second disagrees), its
-`ZipperProduct` included: the product view, info and skips.  `DiffZipper` has
+`ZipperProduct` included: the product view, info and skip.  `DiffZipper` has
 no read-only values (the adapter's `val`/`val_at` come from a third
 `ProductZipper` moved in lockstep), no forking, no subtries.
 

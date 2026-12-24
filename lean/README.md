@@ -704,7 +704,7 @@ both, on `pathmap_trace`, `pathmap-oracle`, `differential.py` and `shrink.py`:
 | `tracker` | `PathTracker` (`new` or `with_origin`) | `Sources/Tracker.lean` (the template) |
 | `overlay`, `overlay-filter` | `OverlayZipper` (map1 over a map0 snapshot) | `Sources/Overlay.lean` |
 | `diff` | `DiffZipper` over two copies of map1 | `Sources/Diff.lean` |
-| `dependent`, `dependent-lazy` | `DependentProductZipperG` | `Sources/Dependent.lean` |
+| `dependent` | `DependentProductZipperG` | `Sources/Dependent.lean` |
 | `product`, `productg` (+ `-full`) | `ProductZipper`, `ProductZipperG` | `Sources/Product.lean` |
 | `prefix`, `empty` | `PrefixZipper`, `EmptyZipper` | `Sources/Prefix.lean`, `Sources/Empty.lean` |
 | `empty-new` | `EmptyZipper::new()` inside `PathTracker::with_origin` | `Sources/Empty.lean` |

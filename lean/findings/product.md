@@ -2,8 +2,8 @@
 
 Sources: `--source product` (`ProductZipper`) and `--source productg`
 (`ProductZipperG`) are the campaign sources; `--source product-full` /
-`productg-full` are the same zippers without this source's two skips, and
-reproduce everything below.  Rust: `differential/src/sources/product.rs`;
+`productg-full` are the same zippers without this source's `val_at` skip, and
+reproduce P3 and P4 below.  Rust: `differential/src/sources/product.rs`;
 model: `lean/PathMapModel/Sources/Product.lean`; standalone reproducers:
 `cargo run --release -p differential --bin product_repros` (P1–P6 below).
 
@@ -15,8 +15,7 @@ Both zippers are built over the same three factors:
   root1 at which map1 has children (`[]` if none).  Not root1 itself: the
   header always creates root1, and a random root1 is nearly always a fresh
   dangling leaf, so the primary would almost always be empty.  With `r`, the
-  primary holds root1 as a dangling leaf (a joint), and the childless primary
-  root is left to inputs where map1 is empty.
+  primary holds root1 as a dangling leaf (a joint).
 * a `PathMap` clone of map0 taken right after the header, before any op runs
   (it shares structure with the live map0 the write zipper then mutates);
 * map1 at its root.
@@ -34,9 +33,11 @@ One view for both zippers (they are two implementations of one meaning):
   never visible (`enroll_next_factor`: "the value from the earlier zipper
   takes precedence"; `ProductZipperG`'s `factor_idx(true)` does the same).
 * A valued path with children is not a joint (`product_zipper_test3/4`).
+* **Every factor must hold a value.**  If one holds none, empty or with dangling
+  paths only, the product is empty: a root with no value and nothing below it.
 * **A factor's root is a leaf like any other path when it has no children.**
-  So a childless primary root is a joint, and a factor with nothing below its
-  root is transparent (the next factor is grafted at the same place).
+  So a factor that is only a root value is neutral: it adds no path, and the
+  next factor is grafted at the same place.
 
 The view is map1 with everything strictly below `r` replaced by
 `prod [map1.subtrie r, snap, map1]`, rooted at `r`.  Every read, movement and
@@ -46,8 +47,9 @@ iteration op is the native read zipper's spec on that view; `val_at(p)` is
 `ZipperProduct` is compared every step (`P<factor_count>:<focus_factor>:<path
 indices above the focus>`, `Product.info`): the factors entered strictly above
 the focus, where the walk along the focus path enters factor k+1 at the depth
-the existing part of the path in factor k ends at a leaf (an empty factor is
-entered and left at the same depth, so its start repeats).  At a joint the focus
+the existing part of the path in factor k ends at a leaf (a factor that is only a
+root value is entered and left at the same depth, so its start repeats; an empty
+product enters none).  At a joint the focus
 is in the earlier factor (whose value it shows).
 
 Capabilities (from the trait impls): neither type has `ZipperForking`,
@@ -60,37 +62,31 @@ no witnessed `get_val_at`); `ProductZipperG` has `get_val`/`get_val_at`.
 `ProductZipper::val_count` is checked; `ProductZipperG::val_count` is
 `unimplemented!()` (`Caps.valCount = false`).
 
-## Open question: the empty factor (settled as above, flagged for review)
+## The empty factor (decided 2026-12-24, PR #217)
 
-The crate never says what a factor with no children at its root does.  Two
-readings: (A) its root is a leaf, so the factor is transparent and a childless
-primary root is a joint; (B) a factor's root is never a joint, so an empty
-factor ends the product there and a childless primary presents nothing.
+This model used to make a factor with nothing below its root *transparent*, value
+or not, and flagged that as an open question.  The answer is that an empty trie
+kills the product, and the neutral factor is the one with only a root value (Adam's
+comment on #217).  "Empty" means no value anywhere: the zippers look for the first
+value of each factor when they are created, so a factor of dangling paths counts as
+empty too.
 
-The model takes (A), because:
+The old argument for transparency was that ending the product at an empty factor is
+not associative.  That holds only if the paths up to the empty factor stay.  With
+the whole product empty, `prod2 (prod2 a b) c = prod2 a (prod2 b c)` holds
+(checked over the battery in `Product.lean`).
 
-* both implementations' own stitch test is "path exists and has no children"
-  with no exception for a factor's root (`ensure_descend_next_factor`,
-  `enter_factors`); each of them applies it at a factor root in some code path
-  (P1, P2 below), so neither consistently implements (B) either;
-* (A) is associative (`prod2 (prod2 a b) c = prod2 a (prod2 b c)`, checked over
-  a battery in `Product.lean`); (B) is not (with `b` empty, left-nesting grafts
-  `c` below `a`'s leaves, right-nesting does not);
-* the doc's "extending each path in a primary trie with the root of the next
-  secondary trie": a primary rooted at a leaf has exactly one path, the empty
-  one;
-* the relation to Composition below (prefix-free `T1 = {[]}` gives
-  `keys T2`) only holds under (A).
-
-The `dependent` workstream reached the same reading for
-`DependentProductZipperG` independently.
+`DependentProductZipperG` can't know its later factors, so it leaves the joint
+dangling instead; see `dependent.md`.
 
 ## Crate bugs
 
-Each is reproduced by `product_repros` and, through `product-full` /
-`productg-full`, by a corpus file.
+Each is reproduced by `product_repros` and by a corpus file.  P1, P2 and P5 are
+fixed by #217, which this branch carries; their corpus files now agree.  The
+descriptions are of the crate before it, and P1 and P2 were found with the old
+transparent reading.
 
-### P1. A childless primary root is not entered, or only until `reset` (both)
+### P1. A childless primary root is not entered, or only until `reset` (both) (fixed)
 
 `ProductZipper::new` / `ProductZipperG::new` never test the primary's root.
 `ProductZipper` enters the next factor there only as a side effect of a
@@ -104,7 +100,7 @@ way, so this is a bug under either reading.  Corpus:
 `lean/corpus/product-childless-primary-root-not-entered.bin` (both `-full`
 sources).  Same defect as the dependent workstream's D1.
 
-### P2. An empty factor is a dead end (`ProductZipper`) or entered lazily (`ProductZipperG`)
+### P2. An empty factor is a dead end (`ProductZipper`) or entered lazily (`ProductZipperG`) (fixed)
 
 `ProductZipper::ensure_descend_next_factor` refuses to enroll a factor at the
 depth where the last one was enrolled ("We don't want to push the same factor
@@ -135,12 +131,12 @@ first node of a secondary (`val_at([])` at `a` and at `ab` for primary `{a}`,
 secondary `{bcd, bce}`).  Corpus: `lean/corpus/product-val_at-panics-at-joint.bin`
 (`product-full`).
 
-### P5. `ProductZipper::descend_to_check(&[])` is `true` at a missing focus
+### P5. `ProductZipper::descend_to_check(&[])` is `true` at a missing focus (fixed)
 
 The override returns whether `descend_to_existing` consumed the whole key;
 an empty key is always consumed, so it answers `true` at a non-existent focus.
 The trait doc (and the native zipper) say it returns whether the new focus
-exists.  ~1% of inputs.  KNOWN `product_descend_to_check_empty`; corpus:
+exists.  ~1% of inputs.  Corpus:
 `lean/corpus/product-descend_to_check-empty-path-at-missing-focus.bin`
 (`product`).
 
@@ -153,21 +149,17 @@ strictly above the focus, so this one is reproduced by `product_repros` only.
 Same as dependent D4.  (Which side is wrong is a doc question: the extra index
 is harmless and arguably useful.)
 
-## Named skips and KNOWN entries
+## Named skip and KNOWN entries
 
-* `skip:product-empty-factor` (whole input; Rust `SKIP_EMPTY_FACTOR`, Lean
-  `Product.inputSkip`): map0's or map1's root has no children (P1, P2).  ~9%
-  of random inputs.
 * `skip:product-val-at-joint` (ops 24 `val_at`, 51 `get_val_agrees`, read side;
   Rust `val_at_skip_at`, Lean `Product.valAtSkip`): the path from the focus
   crosses a joint (P3); for `ProductZipper` also any focus at or below a joint
   (P4: where the first node of a secondary ends is a layout matter, so the
   whole region is declined).  `val_at` stays checked within the primary for
   both and within a factor for `ProductZipperG`.
-* KNOWN `["src:product\n", "descend_to_check ret=1 "]` (P5), and for the
-  `-full` sources, per bug where the line says which (P3, P4) and a
-  source-wide catch-all for the empty-factor class (P1, P2): every input on
-  which `-full` differs from the skipping source is one of those.
+* KNOWN entries for the `-full` sources, one per bug where the line says which
+  (P3, P4).  Every input on which `-full` differs from the skipping source is one
+  of those.
 
 ## Relation to Zippy's `Composition` (semantic decisions, not bugs)
 
@@ -178,25 +170,27 @@ of a 12-shape battery):
 
     keys (prod2 T1 T2) = keys T1 ∪ { l ++ q | l ∈ leaves T1, q ∈ keys T2, q ≠ [] }
 
+for `T1` and `T2` that both hold a value; otherwise both sides of the comparison
+are empty.
 When `T1`'s keys are prefix-free and it has no dangling path (its leaves are
 then exactly its keys) this is `keys T1 · (keys T2 ∪ {[]})`, and it equals
 `Composition` exactly when `T2` also has a root value (for non-empty `T1`).
-The four ways `ProductZipper` differs from `Composition`, each a `#guard`:
+The three ways `ProductZipper` differs from `Composition`, each a `#guard`:
 
 1. **Internal keys of `T1`** get no copy of `T2`: a valued path with children
    is not a joint.  Composition grafts `T2` below every key.
 2. **`T1`'s leaf values are kept** even when `T2` has no root value
    (Composition keeps `u` only if `[] ∈ keys T2`); and `T2`'s root value is
    never visible at the joint.
-3. **An empty `T2`** leaves `T1` unchanged; Composition with an empty `T2` is
-   empty.
-4. **Dangling leaves of `T1` are joints**; Composition only extends keys.
+3. **Dangling leaves of `T1` are joints**; Composition only extends keys.
+
+(An empty `T2` used to be a fourth.  Both are empty now.)
 
 To make `Composition` the spec instead: set `Product.semantics := .composition`
 in `Product.lean`.  Both sources' views then use `composition` (right-nested
 over the three factors; the view keeps map1's value at `r`), and the
 `ZipperProduct` report switches off, since factor boundaries are not defined
-under it.  The skips stay keyed on the leaf structure and would need revisiting.
+under it.  The skip stays keyed on the leaf structure and would need revisiting.
 
 ## The stated spec: graft at values (2026-11-10)
 
@@ -282,7 +276,8 @@ Three optional hooks, each a no-op for every other source:
   (op 24) and `get_val_agrees` (op 51) on the read side, decided per call
   from the focus and the path.
 * `Source.inputSkip`: a named skip for a whole input; the trace is that one
-  token (the Rust runner returns the same line itself).
+  token (the Rust runner returns the same line itself).  No source uses it
+  now that `skip:product-empty-factor` is gone.
 
 ## Campaigns (after merging spec/coverage-models 90eb33a)
 
@@ -297,3 +292,19 @@ Earlier runs before the merge: another 80k per zipper (seeds 1, 2, 11), clean.
 No known hit on product/productg differs on the read side (checked with the
 overlay workstream's `known_dump.py`).  `native` and `map` 20k each: no new
 divergence.  About 9% of inputs are `skip:product-empty-factor`.
+
+The table predates the value rule: `skip:product-empty-factor`, the
+`descend_to_check` entry and the empty-factor entries no longer exist.  After it
+(2026-12-24, on master e958e450 with #217):
+
+| source | inputs | new | known (by entry) |
+|---|---|---|---|
+| product | 40k (seeds 71, 73) | 0 | none |
+| productg | 40k (seeds 71, 73) | 0 | none |
+| diff-product | 40k (seeds 71, 73) | 0 | none |
+| product-full | 40k (seeds 71, 73) | 0 | `product_val_at_crosses_joint` ×74, `product_val_at_joint_panic` ×1831 |
+| productg-full | 40k (seeds 71, 73) | 0 | `product_val_at_crosses_joint` ×108 |
+| dependent | 40k (seeds 71, 73) | 0 | `dependent_val_at` ×76 |
+
+As a check of the check: with the value rule disabled in the crate, 5k inputs (seed
+72) give 497 new divergences on `product`, 109 on `productg` and 792 on `dependent`.
