@@ -7,12 +7,20 @@ use crate::PathMap;
 // However, all my attempts at this failed so far because of the enroll enter/exit closure types in the struct
 use crate::utils::ByteMask;
 use crate::zipper::*;
+use crate::product_zipper::has_value;
 
 
 /// A [Zipper] type that moves through a Cartesian product trie created by extending each path in a primary
 /// trie with the computed virtual trie, doing it recursively for all returned tries
 ///
 /// Compared to [ProductZipperG], this allows the factors zippers to be calculated on the fly, and depend on the prefix.
+///
+/// If the primary holds no value the product is empty.  The other factors aren't known ahead of time, so
+/// one that holds no value can't remove the path it would have extended.  That path is left dangling: it
+/// exists, but it has no value and nothing below it, and no more factors are entered there.
+///
+/// NOTE: `val_at` and `get_val_at` don't enter factors, so from above such a path they still return the
+/// value of the factor the path came through.
 ///
 /// GOAT: The shape of this API is still experimental.  Creating new owned zippers is not great for performance and
 /// there is probably a design that allows mutable references to be returned from an object with an appropriate lifetime.
@@ -26,6 +34,11 @@ pub struct DependentProductZipperG<'trie, PrimaryZ, SecondaryZ, V, C, F>
     secondary: Vec<SecondaryZ>,
     enroll_payload: Option<C>,
     enroll: F,
+    /// Set when the primary holds no value.  The primary then only carries the path, and no factor is entered
+    empty: bool,
+    /// The depth of the end of a path where `enroll` returned a factor without a value.  Up to date
+    /// whenever the focus is at the end of a path, and matches no other focus
+    dead_end: Option<usize>,
     _marker: core::marker::PhantomData<(&'trie V, F)>
 }
 
@@ -39,8 +52,10 @@ impl<'trie, PrimaryZ, SecondaryZ, V, C, F : Clone + for <'a> FnOnce(C, &'a [u8],
     ///
     /// `enroll` is called with the path so far and the number of factors entered, each time the
     /// focus arrives at the end of a path in the factors entered so far.  That includes the root of
-    /// a primary without children, at creation, and the root of a factor that has nothing below it,
-    /// right after `enroll` returned that factor.  `enroll` ends the product by returning `None`.
+    /// a primary without children, at creation, and the root of a factor that is only a root
+    /// value, right after `enroll` returned that factor.  `enroll` ends the product by returning `None`,
+    /// which keeps the value at the focus, or by returning a factor that holds no value, which leaves the
+    /// focus a dangling path.
     pub fn new_enroll(primary: PrimaryZ, enroll_payload: C, enroll: F) -> Self
         where
             PrimaryZ: ZipperValues<V>
@@ -51,8 +66,11 @@ impl<'trie, PrimaryZ, SecondaryZ, V, C, F : Clone + for <'a> FnOnce(C, &'a [u8],
             secondary: vec![],
             enroll_payload: Some(enroll_payload),
             enroll,
+            empty: false,
+            dead_end: None,
             _marker: core::marker::PhantomData,
         };
+        new_zipper.empty = !has_value(&mut new_zipper.primary);
         new_zipper.enter_factors();
         new_zipper
     }
@@ -91,6 +109,12 @@ impl<'trie, PrimaryZ, SecondaryZ, V, C, F : Clone + for <'a> FnOnce(C, &'a [u8],
         &self.factor_paths
     }
 
+    /// Returns `true` if the product has no value at the focus, whatever the factors say
+    #[inline]
+    fn is_valueless(&self) -> bool {
+        self.empty || self.dead_end == Some(self.depth())
+    }
+
     /// Returns `true` if the last active factor zipper is positioned at the end of a valid path
     /// (i.e. a stitch point to the next zipper)
     fn is_path_end(&self) -> bool {
@@ -115,17 +139,22 @@ impl<'trie, PrimaryZ, SecondaryZ, V, C, F : Clone + for <'a> FnOnce(C, &'a [u8],
 
     /// Enter factors at current location if we're on the end of the factor's path
     ///
-    /// A factor with nothing below its root is at the end of its path as soon as it is entered, so
+    /// A factor that is only a root value is at the end of its path as soon as it is entered, so
     /// the factor after it is entered at the same location
     fn enter_factors(&mut self) -> bool {
         let len = self.depth();
         // enter the next factors while we can
         let mut entered = false;
-        while self.is_path_end() {
+        self.dead_end = None;
+        while !self.empty && self.is_path_end() {
             // this clone is hideous, but I don't remember how to get rid of it
             let (payload, ret) = self.enroll.clone()(self.enroll_payload.take().unwrap(), self.path() as _, self.secondary.len());
             let _ = self.enroll_payload.insert(payload);
-            let Some(nz) = ret else { break };
+            let Some(mut nz) = ret else { break };
+            if !has_value(&mut nz) {
+                self.dead_end = Some(len);
+                break
+            }
             self.factor_paths.push(len);
             self.secondary.push(nz);
             entered = true;
@@ -136,11 +165,19 @@ impl<'trie, PrimaryZ, SecondaryZ, V, C, F : Clone + for <'a> FnOnce(C, &'a [u8],
     /// A combination between `ascend_until` and `ascend_until_branch`.
     /// if `allow_stop_on_val` is `true`, behaves as `ascend_until`
     fn ascend_cond(&mut self, allow_stop_on_val: bool) -> usize {
-        let ascended = self.ascend_cond_within_factors(allow_stop_on_val);
-        //The factors entered at the starting location were left to ascend.  If the zipper is still
-        // there, or at another end of a path, enter them again
-        self.enter_factors();
-        ascended
+        if self.empty { return self.ascend(self.depth()) }
+        let mut ascended = 0;
+        loop {
+            let delta = self.ascend_cond_within_factors(allow_stop_on_val);
+            ascended += delta;
+            //The factors entered at the starting location were left to ascend.  If the zipper is still
+            // there, or at another end of a path, enter them again
+            self.enter_factors();
+            //A factor's value at a dead end isn't in the product, so it's no place to stop
+            if delta == 0 || self.depth() == 0 || self.dead_end.is_none() {
+                return ascended
+            }
+        }
     }
     fn ascend_cond_within_factors(&mut self, allow_stop_on_val: bool) -> usize {
         let mut plen = self.depth();
@@ -216,6 +253,7 @@ impl<'trie, PrimaryZ, SecondaryZ, V, C, F : Clone + for <'a> FnOnce(C, &'a [u8],
         SecondaryZ: ZipperMoving + ZipperConcrete,
 {
     fn shared_node_id(&self) -> Option<u64> {
+        if self.is_valueless() { return None }
         if let Some(idx) = self.factor_idx(true) {
             self.secondary[idx].shared_node_id()
         } else {
@@ -223,6 +261,7 @@ impl<'trie, PrimaryZ, SecondaryZ, V, C, F : Clone + for <'a> FnOnce(C, &'a [u8],
         }
     }
     fn is_shared(&self) -> bool {
+        if self.is_valueless() { return false }
         if let Some(idx) = self.factor_idx(true) {
             self.secondary[idx].is_shared()
         } else {
@@ -251,6 +290,7 @@ impl<'trie, PrimaryZ, SecondaryZ, V, C, F : Clone + for <'a> FnOnce(C, &'a [u8],
         SecondaryZ: ZipperMoving + ZipperValues<V>,
 {
     fn val(&self) -> Option<&V> {
+        if self.is_valueless() { return None }
         if let Some(idx) = self.factor_idx(true) {
             self.secondary[idx].val()
         } else {
@@ -267,6 +307,7 @@ impl<'trie, PrimaryZ, SecondaryZ, V, C, F : Clone + for <'a> FnOnce(C, &'a [u8],
         SecondaryZ: ZipperMoving + ZipperPath + ZipperValuesAt<V>,
 {
     fn val_at<K: AsRef<[u8]>>(&self, path: K) -> Option<&V> {
+        if self.is_valueless() { return None }
         if let Some(idx) = self.factor_idx(true) {
             self.secondary[idx].val_at(path)
         } else {
@@ -283,6 +324,7 @@ impl<'trie, PrimaryZ, SecondaryZ, V, C, F : Clone + for <'a> FnOnce(C, &'a [u8],
         SecondaryZ: ZipperMoving + ZipperReadOnlyValues<'trie, V>,
 {
     fn get_val(&self) -> Option<&'trie V> {
+        if self.is_valueless() { return None }
         if let Some(idx) = self.factor_idx(true) {
             self.secondary[idx].get_val()
         } else {
@@ -290,6 +332,7 @@ impl<'trie, PrimaryZ, SecondaryZ, V, C, F : Clone + for <'a> FnOnce(C, &'a [u8],
         }
     }
     fn get_val_at<K: AsRef<[u8]>>(&self, path: K) -> Option<&'trie V> {
+        if self.is_valueless() { return None }
         if let Some(idx) = self.factor_idx(true) {
             self.secondary[idx].get_val_at(path)
         } else {
@@ -312,6 +355,7 @@ impl<'trie, PrimaryZ, SecondaryZ, V, C, F : Clone + for <'a> FnOnce(C, &'a [u8],
         (primary_witness, secondary_witnesses)
     }
     fn get_val_with_witness<'w>(&self, witness: &'w Self::WitnessT) -> Option<&'w V> where 'trie: 'w {
+        if self.is_valueless() { return None }
         if let Some(idx) = self.factor_idx(true) {
             self.secondary[idx].get_val_with_witness(&witness.1[idx])
         } else {
@@ -327,6 +371,7 @@ impl<'trie, PrimaryZ, SecondaryZ, V, C, F : Clone + for <'a> FnOnce(C, &'a [u8],
         SecondaryZ: ZipperMoving + Zipper,
 {
     fn path_exists(&self) -> bool {
+        if self.empty { return self.depth() == 0 }
         if let Some(idx) = self.factor_idx(true) {
             self.secondary[idx].path_exists()
         } else {
@@ -334,6 +379,7 @@ impl<'trie, PrimaryZ, SecondaryZ, V, C, F : Clone + for <'a> FnOnce(C, &'a [u8],
         }
     }
     fn is_val(&self) -> bool {
+        if self.is_valueless() { return false }
         if let Some(idx) = self.factor_idx(true) {
             self.secondary[idx].is_val()
         } else {
@@ -341,6 +387,7 @@ impl<'trie, PrimaryZ, SecondaryZ, V, C, F : Clone + for <'a> FnOnce(C, &'a [u8],
         }
     }
     fn child_count(&self) -> usize {
+        if self.empty { return 0 }
         if let Some(idx) = self.factor_idx(false) {
             self.secondary[idx].child_count()
         } else {
@@ -348,6 +395,7 @@ impl<'trie, PrimaryZ, SecondaryZ, V, C, F : Clone + for <'a> FnOnce(C, &'a [u8],
         }
     }
     fn child_mask(&self) -> ByteMask {
+        if self.empty { return ByteMask::EMPTY }
         if let Some(idx) = self.factor_idx(false) {
             self.secondary[idx].child_mask()
         } else {
@@ -380,6 +428,7 @@ impl<'trie, PrimaryZ, SecondaryZ, V, C, F : Clone + for <'a> FnOnce(C, &'a [u8],
         unimplemented!("method will probably get removed")
     }
     fn descend_to_existing<K: AsRef<[u8]>>(&mut self, path: K) -> usize {
+        if self.empty { return 0 }
         let mut path = path.as_ref();
         let mut descended = 0;
         'descend: while !path.is_empty() {
@@ -591,5 +640,92 @@ ruberruber
 rubiconrubicon
 rubicundusrubicundus
 ")
+    }
+
+    fn map(paths: &[&str]) -> PathMap<usize> {
+        paths.iter().enumerate().map(|(i, p)| (p.as_bytes(), i)).collect()
+    }
+
+    /// A factor without a value leaves the path it would have extended dangling.  The other paths of
+    /// the product aren't affected
+    #[test]
+    fn dep_valueless_factor_leaves_dangling_path() {
+        let mut dangling = PathMap::<usize>::new();
+        dangling.create_path(b"zz");
+        for valueless in [PathMap::new(), dangling] {
+            let primary = map(&["ab", "abcd", "abce", "b"]);
+            let mut dpz = DependentProductZipperG::new_enroll(primary.into_read_zipper(&[]), (), |_, p: &[u8], c| {
+                let factor = if p == b"abcd" { valueless.clone() } else { map(&["x"]) };
+                ((), (c == 0).then(|| factor.into_read_zipper(&[])))
+            });
+            let mut vals = vec![];
+            while dpz.to_next_val() { vals.push(String::from_utf8(dpz.path().to_vec()).unwrap()) }
+            assert_eq!(vals, ["ab", "abce", "abcex", "b", "bx"]);
+            let mut steps = vec![];
+            while dpz.to_next_step() { steps.push(String::from_utf8(dpz.path().to_vec()).unwrap()) }
+            assert_eq!(steps, ["a", "ab", "abc", "abcd", "abce", "abcex", "b", "bx"]);
+
+            let check_dead = |dpz: &mut dyn FnMut() -> (Vec<u8>, bool, bool, Option<usize>, usize)| {
+                assert_eq!(dpz(), (b"abcd".to_vec(), true, false, None, 0));
+            };
+            macro_rules! check_dead {
+                () => { check_dead(&mut || (dpz.path().to_vec(), dpz.path_exists(), dpz.is_val(), dpz.val().copied(), dpz.child_count())) }
+            }
+            //By every way of arriving
+            dpz.descend_to(b"abcd");
+            check_dead!();
+            assert_eq!(dpz.val_at(b""), None);
+            dpz.descend_to(b"");
+            check_dead!();
+            dpz.descend_to(b"zz");
+            assert!(!dpz.path_exists());
+            assert_eq!(dpz.ascend(2), 2);
+            check_dead!();
+            assert_eq!(dpz.to_next_sibling_byte(), Some(b'e'));
+            assert!(dpz.is_val());
+            assert_eq!(dpz.to_prev_sibling_byte(), Some(b'd'));
+            check_dead!();
+            dpz.reset();
+            assert_eq!(dpz.descend_to_existing(b"abcdx"), 4);
+            check_dead!();
+
+            //Ascending passes the dead end, as it passes any dangling path
+            dpz.descend_to(b"x");
+            assert_eq!(dpz.ascend_until(), 2);
+            assert_eq!(dpz.path(), b"abc");
+            dpz.descend_to(b"dx");
+            assert_eq!(dpz.ascend_until_branch(), 2);
+            assert_eq!(dpz.path(), b"abc");
+        }
+    }
+
+    /// The same where the path came through a secondary factor, and through one that is only a root value
+    #[test]
+    fn dep_valueless_factor_after_others() {
+        let mut dpz = DependentProductZipperG::new_enroll(map(&["a"]).into_read_zipper(&[]), (), |_, _, c| {
+            ((), [map(&["xy", "xz"]), map(&[""]), PathMap::new()].get(c).map(|m| m.clone().into_read_zipper(&[])))
+        });
+        let mut vals = vec![];
+        while dpz.to_next_val() { vals.push(dpz.path().to_vec()) }
+        assert_eq!(vals, [b"a"]);
+        dpz.descend_to(b"axy");
+        assert!(dpz.path_exists() && !dpz.is_val());
+        dpz.descend_to(b"q");
+        assert_eq!(dpz.ascend_until(), 2);
+        assert_eq!(dpz.path(), b"ax");
+    }
+
+    /// Nothing is enrolled for a primary without a value
+    #[test]
+    fn dep_valueless_primary_is_empty() {
+        let mut primary = PathMap::<usize>::new();
+        primary.create_path(b"ab");
+        let mut dpz = DependentProductZipperG::new_enroll(primary.into_read_zipper(&[]), (), |_, _, _| -> ((), Option<ReadZipperOwned<usize>>) {
+            panic!("enrolled a factor")
+        });
+        assert!(dpz.path_exists());
+        assert!(!dpz.to_next_step());
+        assert!(!dpz.descend_to_check(b"ab"));
+        assert_eq!(dpz.ascend_until(), 2);
     }
 }
