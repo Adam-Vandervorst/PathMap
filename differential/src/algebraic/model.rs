@@ -211,13 +211,18 @@ pub fn retain<V: FuzzValue>(a: &Values<V>, b: &Values<V>) -> Values<V> {
         .map(|(p, v)| (p.clone(), v.clone())).collect()
 }
 
+/// The common prefix of two paths that continue through distinct children.
+pub(super) fn fork_prefix<'a>(p: &'a [u8], q: &[u8]) -> Option<&'a [u8]> {
+    let n = p.iter().zip(q).take_while(|(x, y)| x == y).count();
+    (n < p.len() && n < q.len()).then_some(&p[..n])
+}
+
 pub fn divergence<V: FuzzValue>(a: &Values<V>, b: &Values<V>) -> Values<V> {
     let mut out = Values::new();
     for p in a.keys() {
         for q in b.keys() {
-            let n = p.iter().zip(q).take_while(|(x, y)| x == y).count();
-            if n < p.len() && n < q.len() {
-                out.insert(p[..n].to_vec(), V::canonical());
+            if let Some(prefix) = fork_prefix(p, q) {
+                out.insert(prefix.to_vec(), V::canonical());
             }
         }
     }

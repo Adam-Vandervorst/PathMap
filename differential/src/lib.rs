@@ -20,6 +20,7 @@
 pub mod act;
 pub mod algebraic;
 pub mod harness;
+mod path_geometry;
 pub mod pruned;
 pub mod repro;
 pub mod server;

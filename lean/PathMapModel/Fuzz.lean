@@ -205,7 +205,8 @@ it before later operations observe it. ACT skips these four operations.
 Ops `65`–`69` apply basis, hull, retain, divergence and branches; `70`–`74`
 apply their zipper forms. Unary operations read the write focus; binary ones
 also read the read focus. Divergence and branches mark results with `1`.
-ACT skips the binary path-set operations but supports the unary ones. -/
+ACT skips the binary path-set operations but supports the unary ones. Op `75` observes branch rank, tip count, fork
+excess, generator count and Kraft comparison at the write focus. -/
 
 /-- Input header marker. Must match `WIRE_MAGIC` in the Rust harness. -/
 def wireMagic : List UInt8 := [80, 77, 70, 85, 90, 90, 1, 0]
@@ -579,6 +580,7 @@ def step (s : St) (d : Dec) : Option (St × Dec) := do
                | 3 => s.wz.divergence s.rz s.wz 1
                | _ => s.wz.branches s.wz 1
              some (emit { s with wz := z } name "-", d)
+  | 75 => some (emit s "path_geometry" s.wz.pathGeometry, d)
   | _ => some (emit s "nop" "-", d)
 
 /-- Run operations until the input is exhausted or `fuel` runs out. -/

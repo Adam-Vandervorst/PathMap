@@ -225,7 +225,7 @@ pub fn eval<V: FuzzValue>(route: Route, e: &Expr, operands: &[PathMap<V>]) -> Op
 
 /// `None` when the strategy route `k` selects for some operator in `e` does not
 /// apply to this value type.
-fn pointwise<V: FuzzValue>(k: usize, e: &Expr, operands: &[PathMap<V>]) -> Option<PathMap<V>> {
+pub(super) fn pointwise<V: FuzzValue>(k: usize, e: &Expr, operands: &[PathMap<V>]) -> Option<PathMap<V>> {
     walk(e, operands, &mut |op, a, b| apply(op, k, a, b), k)
 }
 
