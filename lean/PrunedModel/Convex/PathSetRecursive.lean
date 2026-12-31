@@ -104,6 +104,40 @@ theorem mem_head_expansion (a : PathSpace) (f : Path → PathSpace) (p : Path) :
   · rintro ⟨q,⟨c,rfl,hc⟩,r,hr,rfl⟩; exact ⟨c,r,hc,hr,rfl⟩
   · rintro ⟨c,r,hc,hr,rfl⟩; exact ⟨[c],⟨c,rfl,hc⟩,r,hr,rfl⟩
 
+/-- Reassemble the root mark and the disjoint subtries indexed by occupied heads. -/
+theorem space_eq_root_union_children (a : PathSpace) :
+    a = union (inter a (ofPaths [[]])) (bind (head a) fun c => wrap c (unwrap a c)) := by
+  apply Zippy.ext
+  intro p
+  rw [mem_union, mem_inter, mem_head_expansion]
+  cases p with
+  | nil => simp
+  | cons c r =>
+    simp only [mem_ofPaths, List.mem_singleton, List.cons_ne_nil, and_false, false_or]
+    constructor
+    · intro hp
+      exact ⟨c, r, ⟨r, hp⟩, (mem_unwrap _ _ _).mpr hp, rfl⟩
+    · rintro ⟨d, t, _, ht, he⟩
+      exact he ▸ (mem_unwrap a [d] t).mp ht
+
+theorem head_unwrap_nonempty (a : PathSpace) (c : UInt8) :
+    [c] ∈ head a ↔ unwrap a [c] ≠ ofPaths [] := by
+  simp [Zippy.mem_head, ne_empty_iff, mem_unwrap, head]
+
+theorem height_unwrap_lt {a : PathSpace} {c : Path} (hc : c ∈ head a) :
+    height (unwrap a c) < height a := by
+  obtain ⟨b, rfl, _⟩ := (mem_head _ _).mp hc
+  obtain ⟨p, hp, he⟩ := height_attained ((head_unwrap_nonempty _ _).mp hc)
+  have hl := length_le_height ((mem_unwrap _ _ _).mp hp)
+  simp only [List.singleton_append, List.length_cons] at hl
+  omega
+
+@[elab_as_elim] theorem trie_induction {motive : PathSpace → Prop} (a : PathSpace)
+    (step : ∀ a, (∀ c ∈ head a, motive (unwrap a c)) → motive a) : motive a :=
+  step a (fun c _hc => trie_induction (unwrap a c) step)
+termination_by height a
+decreasing_by exact height_unwrap_lt _hc
+
 theorem mem_common_head_expansion (a b : PathSpace) (f : Path → PathSpace) (p : Path) :
     p ∈ bind (inter (head a) (head b)) (fun q => wrap q (f q)) ↔
     ∃ c r, Child a [] c ∧ Child b [] c ∧ r ∈ f [c] ∧ c :: r = p := by

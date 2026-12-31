@@ -285,6 +285,16 @@ def pathSetProgram (op : UInt8) : ByteArray := ByteArray.mk <|
   (Fuzz.wireMagic ++ [65, 0, 0, 0, 0, 0, 65, 0, 1, 2]).toArray)).head!).startsWith
   "0 descend_to ret=02"
 
+def geometryProgram : ByteArray := ByteArray.mk <|
+  (Fuzz.wireMagic ++ [76, 0, 5, 0, 10, 1, 0, 11, 2, 0, 0, 12, 2, 0, 1, 13,
+    1, 1, 14, 0, 0, 0, 75]).toArray
+
+#guard (Fuzz.run geometryProgram).head!.startsWith "0 path_geometry ret=1,3,2,3,> W="
+#guard Fuzz.run geometryProgram 256 true == Fuzz.run geometryProgram
+#guard ((Fuzz.run (ByteArray.mk
+  (Fuzz.wireMagic ++ [75, 0, 0, 0, 0, 0, 75, 0, 1, 2]).toArray)).head!).startsWith
+  "0 descend_to ret=02"
+
 /-! ## Naive oracles
 
 `PathMap.join` / `meet` / `sub` are defined in terms of `ValOps`, which was

@@ -4,3 +4,6 @@ import PrunedModel.Convex.Checks
 import PrunedModel.Convex.RetainChecks
 import PrunedModel.Convex.ClosedChecks
 import PrunedModel.Convex.CompletionGaps
+import PrunedModel.Convex.BranchRank
+import PrunedModel.Convex.ClosedCovers
+import PrunedModel.Convex.Kraft

@@ -79,6 +79,10 @@ pub trait FuzzValue:
     /// `PrunedMap Unit`, so they are checked for this type and no other.
     const IS_SET: bool = false;
 
+    fn structural_laws(_case: &super::Case<Self>) -> Vec<super::Divergence> {
+        Vec::new()
+    }
+
     fn generate(g: &mut Gen) -> Self;
 
     /// The value a constructed path carries. Singleton, head, divergence and
@@ -199,6 +203,10 @@ impl FuzzValue for Bits {
 /// It cannot produce `Element`, but that is not a gap here: with one inhabitant
 /// there is no combined value to store.  `bits` covers that.
 impl FuzzValue for () {
+    fn structural_laws(case: &super::Case<Self>) -> Vec<super::Divergence> {
+        super::structural_probes::check(case)
+    }
+
     const NAME: &'static str = "unit";
     const LAWFUL: bool = true;
     // Both operands are `()`, so returning either is returning the left one, and

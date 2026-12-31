@@ -31,7 +31,7 @@ use core::fmt::Write as _;
 
 /// Selector count for newly generated inputs. Keep in sync with `lean/input_format.py`.
 /// Keep operation IDs permanently assigned.
-pub const NOPS: usize = 75;
+pub const NOPS: usize = 76;
 /// Unversioned inputs retain their original operation decoding.
 pub const LEGACY_NOPS: usize = 56;
 /// Input header marker, followed by a little-endian u16 selector count (1..=256).
@@ -1086,6 +1086,7 @@ pub fn run_ops<R: ReadSource>(
                         format!("{}:{}", show_bool(r), hex_path(&obs)),
                     )
                 }
+                75 => ("path_geometry", crate::path_geometry::profile(&wz.make_map())),
                 _ => ("nop", "-".to_string()),
             };
             if check {
@@ -1259,6 +1260,25 @@ mod input_format_tests {
         let mut old = WIRE_MAGIC.to_vec();
         old.extend_from_slice(&65u16.to_le_bytes());
         old.extend_from_slice(&[0, 0, 0, 0, 65, 0, 1, 2]);
+        assert!(run(&old, true).contains("0 descend_to ret=02"));
+    }
+
+    #[test]
+    fn geometry_observes_valued_paths_and_preserves_old_selectors() {
+        let mut bytes = input_header();
+        bytes.extend_from_slice(&[
+            5, 0, 10, 1, 0, 11, 2, 0, 0, 12, 2, 0, 1, 13, 1, 1, 14,
+            0, 0, 0, // no right keys, both roots empty
+            75,
+        ]);
+        for trace in [run(&bytes, true), run_act(&bytes, false)] {
+            assert!(trace.contains("0 path_geometry ret=1,3,2,3,>"), "{trace}");
+        }
+        assert!(emit_repro(&bytes, 1).contains("path_geometry::profile(&wz.make_map())"));
+
+        let mut old = WIRE_MAGIC.to_vec();
+        old.extend_from_slice(&75u16.to_le_bytes());
+        old.extend_from_slice(&[0, 0, 0, 0, 75, 0, 1, 2]);
         assert!(run(&old, true).contains("0 descend_to ret=02"));
     }
 
