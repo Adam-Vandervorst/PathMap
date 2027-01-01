@@ -590,9 +590,14 @@ fn derive_poly_zipper_with_traits(
             impl #impl_generics pathmap::zipper::ZipperConcrete for #enum_name #ty_generics
             #zipper_concrete_where
             {
-                fn shared_node_id(&self) -> Option<u64> {
+                fn shared_node_id(&self) -> Option<pathmap::zipper::NodeId> {
                     match self {
                         #(#variant_arms => inner.shared_node_id(),)*
+                    }
+                }
+                fn scope_count(&self) -> u32 {
+                    match self {
+                        #(#variant_arms => inner.scope_count(),)*
                     }
                 }
                 fn is_shared(&self) -> bool {

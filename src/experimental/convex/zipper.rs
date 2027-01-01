@@ -73,7 +73,7 @@ where
     O: ZipperWriting<V, A>,
 {
     if let Some(id) = left.shared_node_id() {
-        if Some(id) == right.shared_node_id() {
+        if right.shared_node_id().is_some_and(|right_id| id.same_subtrie(&right_id)) {
             let live = zipper_live(left, false);
             if !SUBTRACT && live {
                 graft_values(left, out);
@@ -150,7 +150,7 @@ where
     out.remove_val(false);
     if left
         .shared_node_id()
-        .is_some_and(|id| Some(id) == right.shared_node_id())
+        .is_some_and(|id| right.shared_node_id().is_some_and(|right_id| id.same_subtrie(&right_id)))
     {
         if !SUBTRACT {
             graft_values(left, out);

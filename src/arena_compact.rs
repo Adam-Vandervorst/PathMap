@@ -91,7 +91,8 @@ use crate::{
         Zipper, ZipperValues, ZipperValuesAt, ZipperForking, ZipperAbsolutePath, ZipperIteration,
         ZipperMoving, ZipperPath, ZipperPathBuffer, ZipperReadOnlyValues, ZipperSubtries,
         PathObserver,
-        ZipperConcrete, ZipperReadOnlyConditionalValues, TrieRef
+        ZipperConcrete, ZipperReadOnlyConditionalValues, TrieRef,
+        NodeId as SharedNodeId,
     },
 };
 
@@ -1199,7 +1200,7 @@ fn build_arena_tree<V, Z, F>(zipper: Z, map_val: F) -> ArenaCompactTree<Vec<u8>>
 /// describing the trie at that position, as already written into the arena.
 struct CachedBuilder {
     arena: ArenaCompactTree<Vec<u8>>,
-    cache: HashMap<u64, Node>,
+    cache: HashMap<SharedNodeId, Node>,
 }
 
 impl CachedBuilder {
@@ -1252,13 +1253,13 @@ impl CachedBuilder {
         Node::Line(line)
     }
 
-    fn cache_insert(&mut self, addr: Option<u64>, node: &Node) {
+    fn cache_insert(&mut self, addr: Option<SharedNodeId>, node: &Node) {
         if let Some(addr) = addr {
             self.cache.insert(addr, node.clone());
         }
     }
 
-    fn cache_get(&self, addr: Option<u64>) -> Option<Node> {
+    fn cache_get(&self, addr: Option<SharedNodeId>) -> Option<Node> {
         self.cache.get(&addr?).cloned()
     }
 
@@ -1277,7 +1278,7 @@ impl CachedBuilder {
     /// for it should be recorded for re-use.
     fn ascend_to_fork<V, Z, F>(
         &mut self, z: &mut Z, map_val: &F,
-        focus_node: Option<Node>, focus_id: Option<u64>, children: &mut [Node],
+        focus_node: Option<Node>, focus_id: Option<SharedNodeId>, children: &mut [Node],
     ) -> Node
         where
             Z: Zipper + ZipperMoving + ZipperValues<V> + ZipperAbsolutePath + ZipperPathBuffer,
@@ -1346,9 +1347,9 @@ struct CachedFrame {
     child_idx: usize,
     child_cnt: usize,
     /// `shared_node_id` of the child we descended into most recently
-    child_addr: Option<u64>,
+    child_addr: Option<SharedNodeId>,
     /// `shared_node_id` of the forking point itself
-    fork_addr: Option<u64>,
+    fork_addr: Option<SharedNodeId>,
 }
 
 /// [build_arena_tree], but re-using the subtries that are shared in the source
@@ -3000,7 +3001,7 @@ where Storage: AsRef<[u8]>
 impl<'tree, Storage, Value> ZipperConcrete for ACTZipper<'tree, Storage, Value>
 where Storage: AsRef<[u8]>
 {
-    fn shared_node_id(&self) -> Option<u64> {
+    fn shared_node_id(&self) -> Option<SharedNodeId> {
         // TODO: no way to detect now
         None
     }
