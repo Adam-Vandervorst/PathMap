@@ -1579,6 +1579,18 @@ impl <'a, 'path, V: Clone + Send + Sync + Unpin, A: Allocator + 'a> WriteZipperC
         }
     }
 
+    /// Internal.  Whether the path above `focus_node` may be pruned once a removal has emptied it.  To be
+    /// asked before the removal
+    ///
+    /// If the node is empty already, the focus doesn't exist, so there is nothing to remove or prune.  But
+    /// [Self::prune_path_internal] would take it for a node that the removal has emptied, and prune the
+    /// dangling path that leads to it.  See "Zipper roots and empty nodes" in `zipper_head.rs` for where
+    /// these nodes come from
+    #[inline(always)]
+    fn can_prune_above(focus_node: &TaggedNodeRefMut<'_, V, A>) -> bool {
+        !focus_node.reborrow().node_is_empty()
+    }
+
     /// See [ZipperWriting::remove_val]
     pub fn remove_val(&mut self, prune: bool) -> Option<V> {
         if self.key.node_key().len() == 0 {
@@ -1588,6 +1600,7 @@ impl <'a, 'path, V: Clone + Send + Sync + Unpin, A: Allocator + 'a> WriteZipperC
         }
         let prune_limit = self.node_prune_limit(prune);
         let mut focus_node = self.focus_stack.top_mut().unwrap();
+        let prune = prune && Self::can_prune_above(&focus_node);
         let result = focus_node.node_remove_val(self.key.node_key(), prune_limit);
         if prune {
             self.prune_path_internal(false);
@@ -2442,6 +2455,7 @@ impl <'a, 'path, V: Clone + Send + Sync + Unpin, A: Allocator + 'a> WriteZipperC
         if node_key.len() > 0 {
             let prune_limit = self.node_prune_limit(prune);
             let mut focus_node = self.focus_stack.top_mut().unwrap();
+            let prune = prune && Self::can_prune_above(&focus_node);
             let removed = focus_node.node_remove_all_branches(node_key, prune_limit);
             if prune {
                 self.prune_path_internal(false);
@@ -2469,13 +2483,14 @@ impl <'a, 'path, V: Clone + Send + Sync + Unpin, A: Allocator + 'a> WriteZipperC
         }
 
         let prune_limit = self.node_prune_limit(prune);
-        let removed = {
+        let (removed, prune) = {
             // Hold one mutable node guard and defer pruning until both removals are complete.
             let mut focus_node = self.focus_stack.top_mut().unwrap();
+            let prune = prune && Self::can_prune_above(&focus_node);
             let key = self.key.node_key();
             let removed_branches = focus_node.node_remove_all_branches(key, usize::MAX);
             let removed_val = focus_node.node_remove_val(key, prune_limit).is_some();
-            removed_branches || removed_val
+            (removed_branches || removed_val, prune)
         };
         if prune {
             self.prune_path_internal(false);
@@ -2504,6 +2519,7 @@ impl <'a, 'path, V: Clone + Send + Sync + Unpin, A: Allocator + 'a> WriteZipperC
         let node_key = self.key.node_key();
         let prune_limit = self.node_prune_limit(prune);
         let mut focus_node = self.focus_stack.top_mut().unwrap();
+        let prune = prune && Self::can_prune_above(&focus_node);
         if node_key.len() > 0 {
             match focus_node.node_get_child_mut(node_key) {
                 Some((consumed_bytes, child_node)) => {
@@ -2735,6 +2751,9 @@ impl <'a, 'path, V: Clone + Send + Sync + Unpin, A: Allocator + 'a> WriteZipperC
     /// If `should_ascend` is `false`, then this method does not move the zipper, but may cause [Self::path_exists]
     /// to return `false`.  If `should_ascend` is `true`, this method will move the zipper in an identical way
     /// to [`ZipperMoving::ascend_until`]
+    ///
+    /// The caller must know that the focus's node is empty because of its own removal; see
+    /// [Self::can_prune_above].
     pub(crate) fn prune_path_internal(&mut self, should_ascend: bool) -> usize {
         self.prune_path_internal_with_floor(should_ascend, 0)
     }
@@ -6547,6 +6566,79 @@ mod tests {
         wz.remove_unmasked_branches(ByteMask::EMPTY, true);
         assert!(!wz.path_exists());
         assert!(map.path_exists_at(&[0, 1]));
+    }
+
+    /// A pruning remove at a focus that doesn't exist removes nothing, also when that focus is inside the
+    /// allocated empty node at the end of a dangling path
+    #[test]
+    fn prune_at_missing_focus_in_empty_node_keeps_dangling_path() {
+        //The root that a dropped head writer leaves
+        let writer_stump = || {
+            let mut map = PathMap::<u64>::new();
+            map.set_val_at(&[9u8], 9);
+            let zh = map.zipper_head();
+            drop(zh.write_zipper_at_exclusive_path(&[0u8, 1]).unwrap());
+            drop(zh);
+            map
+        };
+        //What is left of a branch when `graft_masked_branches` grafts nothing
+        let emptied_graft = || {
+            let mut map = PathMap::<u64>::new();
+            map.set_val_at(&[9u8], 9);
+            map.set_val_at(&[0u8, 1, 0, 0, 0], 0);
+            let src = PathMap::<u64>::from_iter([([1u8, 1], 0)]);
+            let mut wz = map.write_zipper_at_path(&[0u8, 1]);
+            wz.graft_masked_branches(&src.read_zipper_at_path(&[1u8]), ByteMask::from_iter([0u8, 2, 3]), true);
+            drop(wz);
+            map
+        };
+        let removes: [fn(&mut WriteZipperUntracked<u64>); 5] = [
+            |wz| assert_eq!(wz.remove_val(true), None),
+            |wz| assert!(!wz.remove_branches(true)),
+            |wz| assert!(!wz.remove_subtrie(true)),
+            |wz| wz.remove_unmasked_branches(ByteMask::EMPTY, true),
+            |wz| assert!(wz.take_map(true).is_none()),
+        ];
+        for (i, remove) in removes.iter().enumerate() {
+            for mut map in [writer_stump(), emptied_graft()] {
+                let mut wz = map.write_zipper();
+                wz.descend_to(&[0u8, 1, 5]);
+                assert!(!wz.path_exists());
+                remove(&mut wz);
+                drop(wz);
+                assert!(map.path_exists_at(&[0u8, 1]), "remove {i}");
+
+                //At the dangling path itself, the prune still happens
+                let mut wz = map.write_zipper();
+                wz.descend_to(&[0u8, 1]);
+                remove(&mut wz);
+                drop(wz);
+                assert!(!map.path_exists_at(&[0u8]), "remove {i}");
+                assert_eq!(map.val_at(&[9u8]), Some(&9));
+            }
+        }
+    }
+
+    /// `remove_val(true)` prunes a location that also links to an empty node, such as the one that a
+    /// `ZipperHead` splits off at its root for a reader
+    #[test]
+    fn remove_val_prunes_link_to_empty_node() {
+        for root in [&[1u8][..], &[1, 2]] {
+            let mut map = PathMap::<u64>::new();
+            map.set_val_at(root, 0);
+            map.set_val_at(&[3u8, 4], 7);
+            let zh = map.into_zipper_head(root);
+            drop(zh.read_zipper_at_path(&[]).unwrap());
+            let mut map = zh.into_map();
+            assert_eq!(map.remove(root), Some(0));
+            assert!(!map.path_exists_at(&[1u8]));
+            assert_eq!(map.val_at(&[3u8, 4]), Some(&7));
+        }
+
+        //A link with something below it stays
+        let mut map = PathMap::<u64>::from_iter([(&[1u8][..], 0), (&[1, 2], 1)]);
+        assert_eq!(map.remove(&[1u8]), Some(0));
+        assert_eq!(map.val_at(&[1u8, 2]), Some(&1));
     }
 
     #[test]
