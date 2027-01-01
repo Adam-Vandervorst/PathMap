@@ -216,6 +216,7 @@ impl<'a, V: Clone + Send + Sync + 'a, A: Allocator + 'a> TrieRefBorrowed<'a, V, 
     }
 
     /// Makes a new `TrieRef` that points to no trie node.
+    #[inline]
     pub(crate) fn new_invalid_in(alloc: A) -> Self {
         Self {
             focus_node: None,
@@ -290,6 +291,7 @@ impl<'a, V: Clone + Send + Sync + 'a, A: Allocator + 'a> TrieRefBorrowed<'a, V, 
 }
 
 impl<V: Clone + Send + Sync + Unpin, A: Allocator> Zipper for TrieRefBorrowed<'_, V, A> {
+    #[inline]
     fn path_exists(&self) -> bool {
         //A TrieRef created at a non-existent path should not be given a focus_node
         debug_assert!(if let Some(node) = self.focus_node {
@@ -565,6 +567,7 @@ impl<V: Clone + Send + Sync, A: Allocator> TrieRefOwned<V, A> {
     /// `None` for the node means the location has nothing below it, not that it doesn't exist: the
     /// `TrieRefOwned` is still valid, holds `val`, and gets an empty node.  A caller with a location
     /// that may not exist must check that first, and use [Self::new_invalid_in] if it doesn't.
+    #[inline]
     pub(crate) fn new_with_node_and_val_in(focus_node: Option<TrieNodeODRc<V, A>>, val: Option<V>, alloc: A) -> Self {
         let focus_node = match focus_node {
             Some(node) => node,
@@ -576,6 +579,7 @@ impl<V: Clone + Send + Sync, A: Allocator> TrieRefOwned<V, A> {
         Self { focus_node: Some(focus_node), val_or_key: ValOrKey { val: (VAL_SENTINEL, core::mem::ManuallyDrop::new(val)) }, alloc }
     }
     /// Makes a new `TrieRef` that points to no trie node.
+    #[inline]
     pub(crate) fn new_invalid_in(alloc: A) -> Self {
         Self {
             focus_node: None,
@@ -617,6 +621,7 @@ impl<V: Clone + Send + Sync, A: Allocator> TrieRefOwned<V, A> {
 }
 
 impl<V: Clone + Send + Sync + Unpin, A: Allocator> Zipper for TrieRefOwned<V, A> {
+    #[inline]
     fn path_exists(&self) -> bool {
         //A TrieRef created at a non-existent path should not be given a focus_node
         debug_assert!(if let Some(node) = self.focus_node.as_ref() {
@@ -818,42 +823,49 @@ pub enum TrieRef<'a, V: Clone + Send + Sync, A: Allocator = GlobalAlloc> {
 }
 
 impl<'a, V: Clone + Send + Sync, A: Allocator> From<TrieRefBorrowed<'a, V, A>> for TrieRef<'a, V, A> {
+    #[inline]
     fn from(src: TrieRefBorrowed<'a, V, A>) -> Self {
         TrieRef::Borrowed(src)
     }
 }
 
 impl<V: Clone + Send + Sync, A: Allocator> From<TrieRefOwned<V, A>> for TrieRef<'_, V, A> {
+    #[inline]
     fn from(src: TrieRefOwned<V, A>) -> Self {
         TrieRef::Owned(src)
     }
 }
 
 impl<V: Clone + Send + Sync + Unpin, A: Allocator> From<PathMap<V, A>> for TrieRef<'_, V, A> {
+    #[inline]
     fn from(map: PathMap<V, A>) -> Self {
         TrieRefOwned::from(map).into()
     }
 }
 
 impl<V: Clone + Send + Sync + Unpin, A: Allocator> Zipper for TrieRef<'_, V, A> {
+    #[inline]
     fn path_exists(&self) -> bool {
         match self {
             TrieRef::Borrowed(trie_ref) => trie_ref.path_exists(),
             TrieRef::Owned(trie_ref) => trie_ref.path_exists(),
         }
     }
+    #[inline]
     fn is_val(&self) -> bool {
         match self {
             TrieRef::Borrowed(trie_ref) => trie_ref.is_val(),
             TrieRef::Owned(trie_ref) => trie_ref.is_val(),
         }
     }
+    #[inline]
     fn child_count(&self) -> usize {
         match self {
             TrieRef::Borrowed(trie_ref) => trie_ref.child_count(),
             TrieRef::Owned(trie_ref) => trie_ref.child_count(),
         }
     }
+    #[inline]
     fn child_mask(&self) -> ByteMask {
         match self {
             TrieRef::Borrowed(trie_ref) => trie_ref.child_mask(),
@@ -863,6 +875,7 @@ impl<V: Clone + Send + Sync + Unpin, A: Allocator> Zipper for TrieRef<'_, V, A> 
 }
 
 impl<V: Clone + Send + Sync + Unpin, A: Allocator> ZipperValues<V> for TrieRef<'_, V, A> {
+    #[inline]
     fn val(&self) -> Option<&V> {
         match self {
             TrieRef::Borrowed(trie_ref) => trie_ref.val(),
@@ -872,6 +885,7 @@ impl<V: Clone + Send + Sync + Unpin, A: Allocator> ZipperValues<V> for TrieRef<'
 }
 
 impl<V: Clone + Send + Sync + Unpin, A: Allocator> ZipperValuesAt<V> for TrieRef<'_, V, A> {
+    #[inline]
     fn val_at<K: AsRef<[u8]>>(&self, path: K) -> Option<&V> {
         match self {
             TrieRef::Borrowed(trie_ref) => trie_ref.val_at(path),
@@ -891,9 +905,13 @@ impl<V: Clone + Send + Sync + Unpin, A: Allocator> ZipperForking<V> for TrieRef<
 }
 
 impl<V: Clone + Send + Sync + Unpin, A: Allocator> ZipperSubtries<V, A> for TrieRef<'_, V, A> {
+    #[inline]
     fn native_subtries(&self) -> bool { true }
+    #[inline]
     fn try_make_map(&self) -> Option<PathMap<V, A>> { Some(self.make_map()) }
+    #[inline]
     fn trie_ref(&self) -> Option<TrieRef<'_, V, A>> { Some(self.get_trie_ref()) }
+    #[inline]
     fn alloc(&self) -> A {
         match self {
             TrieRef::Borrowed(trie_ref) => trie_ref.alloc(),
@@ -903,27 +921,32 @@ impl<V: Clone + Send + Sync + Unpin, A: Allocator> ZipperSubtries<V, A> for Trie
 }
 
 impl<V: Clone + Send + Sync + Unpin, A: Allocator> ZipperInfallibleSubtries<V, A> for TrieRef<'_, V, A> {
+    #[inline]
     fn make_map(&self) -> PathMap<V, A> {
         match self {
             TrieRef::Borrowed(trie_ref) => trie_ref.make_map(),
             TrieRef::Owned(trie_ref) => trie_ref.make_map(),
         }
     }
+    #[inline]
     fn get_trie_ref(&self) -> TrieRef<'_, V, A> {
         self.clone()
     }
+    #[inline]
     fn get_focus(&self) -> OpaqueAbstractNodeRef<'_, V, A> {
         match self {
             TrieRef::Borrowed(trie_ref) => trie_ref.get_focus(),
             TrieRef::Owned(trie_ref) => trie_ref.get_focus(),
         }
     }
+    #[inline]
     fn get_focus_at<K: AsRef<[u8]>>(&self, path: K) -> OpaqueAbstractNodeRef<'_, V, A> {
         match self {
             TrieRef::Borrowed(trie_ref) => trie_ref.get_focus_at(path),
             TrieRef::Owned(trie_ref) => trie_ref.get_focus_at(path),
         }
     }
+    #[inline]
     fn try_borrow_focus(&self) -> Option<OpaqueTrieNodeRef<'_, V, A>> {
         match self {
             TrieRef::Borrowed(trie_ref) => trie_ref.try_borrow_focus(),
@@ -951,6 +974,7 @@ impl<'a, V: Clone + Send + Sync + Unpin + 'a, A: Allocator + 'a> ZipperReadOnlyC
 
 impl<'a, V: Clone + Send + Sync + Unpin + 'a, A: Allocator + 'a> ZipperReadOnlySubtries<'a, V, A> for TrieRef<'a, V, A> {
     type TrieRefT = TrieRef<'a, V, A>;
+    #[inline]
     fn trie_ref_at_path<K: AsRef<[u8]>>(&self, path: K) -> TrieRef<'a, V, A> {
         match self {
             TrieRef::Borrowed(trie_ref) => TrieRef::Borrowed(trie_ref.trie_ref_at_path(path)),
